@@ -1,7 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using Varco.Core.Update;
 
 namespace Varco.Tests;
@@ -74,25 +73,23 @@ public class UpdateTests : IDisposable
     };
 
     [Fact]
-    public void Release_parsing_needs_both_assets_and_skips_prereleases()
+    public void Release_comes_from_the_redirect_of_the_latest_link()
     {
-        static JsonElement J(string s) => JsonDocument.Parse(s).RootElement;
-        var ok = Updater.ParseRelease(J("""
-            {"tag_name":"v0.4.1","assets":[
-              {"name":"Varco.exe","browser_download_url":"https://x/Varco.exe"},
-              {"name":"Varco.exe.sig","browser_download_url":"https://x/Varco.exe.sig"}]}
-            """));
+        var ok = Updater.ReleaseAt(Updater.GitHubFeed, new Uri("https://github.com/LoLler111/Varco/releases/tag/v0.4.1"));
         Assert.NotNull(ok);
         Assert.Equal(new Version(0, 4, 1), ok.Version);
-        Assert.Equal("https://x/Varco.exe.sig", ok.SigUrl);
+        Assert.Equal("https://github.com/LoLler111/Varco/releases/download/v0.4.1/Varco.exe", ok.ExeUrl);
+        Assert.Equal("https://github.com/LoLler111/Varco/releases/download/v0.4.1/Varco.exe.sig", ok.SigUrl);
 
-        Assert.Null(Updater.ParseRelease(J("""{"tag_name":"v0.4.1","assets":[{"name":"Varco.exe","browser_download_url":"https://x/a"}]}""")));
-        Assert.Null(Updater.ParseRelease(J("""{"tag_name":"v0.4.1","prerelease":true,"assets":[]}""")));
+        // Senza release GitHub rimanda all'elenco; un tag che non è una versione non conta.
+        Assert.Null(Updater.ReleaseAt(Updater.GitHubFeed, new Uri("https://github.com/LoLler111/Varco/releases")));
+        Assert.Null(Updater.ReleaseAt(Updater.GitHubFeed, new Uri("https://github.com/LoLler111/Varco/releases/tag/nightly")));
+        Assert.Null(Updater.ReleaseAt(Updater.GitHubFeed, null));
     }
 
     // ───────────────────────────── ciclo completo ─────────────────────────────
 
-    /// <summary>Finto GitHub: risponde a /latest, /Varco.exe e /Varco.exe.sig.</summary>
+    /// <summary>Finto GitHub: risponde a /latest (rimando alla release), /download/&lt;tag&gt;/Varco.exe e /Varco.exe.sig.</summary>
     private sealed class FakeGitHub : HttpMessageHandler
     {
         public string Tag = "v0.3.0";
@@ -105,13 +102,14 @@ public class UpdateTests : IDisposable
             var path = request.RequestUri!.AbsolutePath;
             HttpResponseMessage r;
             if (path.EndsWith("/latest"))
-                r = Text($$"""
-                    {"tag_name":"{{Tag}}","assets":[
-                      {"name":"Varco.exe","browser_download_url":"https://fake/dl/Varco.exe"},
-                      {"name":"Varco.exe.sig","browser_download_url":"https://fake/dl/Varco.exe.sig"}]}
-                    """);
-            else if (path.EndsWith("/Varco.exe.sig")) r = Text(Sig);
-            else if (path.EndsWith("/Varco.exe"))
+            {
+                // Come github.com: rimando alla pagina della release (HttpClientHandler qui non c'è, nessuno lo segue).
+                r = new HttpResponseMessage(HttpStatusCode.Found);
+                r.Headers.Location = new Uri($"https://fake/repos/x/releases/tag/{Tag}");
+                Assert.Equal(HttpMethod.Head, request.Method);
+            }
+            else if (path.EndsWith($"/download/{Tag}/Varco.exe.sig")) r = Text(Sig);
+            else if (path.EndsWith($"/download/{Tag}/Varco.exe"))
             {
                 ExeDownloads++;
                 r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Exe) };

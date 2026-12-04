@@ -236,7 +236,7 @@ Lo script vuole il working tree pulito, lancia i test, crea `Varco.exe` con quel
 `tools/Varco.Release` crea la chiave (`keygen`), firma (`sign`) e verifica (`verify`).
 GitHub Actions (`.github/workflows/build.yml`) compila e lancia i test a ogni push, ma non firma nulla.
 
-Per provare un aggiornamento senza GitHub: in `%ProgramData%\Varco\config.json` imposta `"UpdateFeedUrl"` su un server locale che risponde come l'API delle release di GitHub.
+Per provare un aggiornamento senza GitHub: in `%ProgramData%\Varco\config.json` imposta `"UpdateFeedUrl"` su `http://…/releases/latest` di un server locale che lo rimanda a `…/releases/tag/vX.Y.Z` e offre `Varco.exe` e `Varco.exe.sig` in `…/releases/download/vX.Y.Z/`, come GitHub. L'app non usa l'API di GitHub (`api.github.com`), che senza token permette 60 richieste l'ora per indirizzo IP, in comune fra tutti i PC della rete.
 
 ### Logo e icone
 Il disegno vive in `src/Varco.App/VarcoIcon.cs`, su una griglia 128×128 identica a `assets/varco.svg`. Sotto i 32 px si usa la versione senza cursore, `assets/varco-small.svg`.

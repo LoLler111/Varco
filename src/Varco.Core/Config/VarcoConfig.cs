@@ -92,7 +92,7 @@ public sealed class VarcoConfig
 
     /// <summary>Aggiornamenti automatici da GitHub (firmati), installati senza chiedere nulla.</summary>
     public bool AutoUpdate { get; set; } = true;
-    /// <summary>Solo per i test: indirizzo alternativo della release (formato API di GitHub). Null = GitHub.</summary>
+    /// <summary>Solo per i test: link alternativo all'ultima release (vedi <see cref="Update.UpdaterOptions.FeedUrl"/>). Null = GitHub.</summary>
     public string? UpdateFeedUrl { get; set; }
 
     /// <summary>Audio degli altri PC sul PC centrale: impostazione di tutto il gruppo. Vedi <see cref="Audio.AudioRouting"/>.</summary>

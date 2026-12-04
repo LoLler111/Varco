@@ -2,14 +2,16 @@ using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Security.AccessControl;
 using System.Security.Principal;
-using System.Text.Json;
 using Varco.Core.Control;
 
 namespace Varco.Core.Update;
 
 public sealed class UpdaterOptions
 {
-    /// <summary>Indirizzo dell'ultima release (formato API di GitHub). Si può cambiare per i test con un server locale.</summary>
+    /// <summary>
+    /// Link all'ultima release (<c>…/releases/latest</c>, che rimanda a <c>…/releases/tag/vX.Y.Z</c>); i file si scaricano da
+    /// <c>…/releases/download/vX.Y.Z/</c>. Si può cambiare per i test con un server locale organizzato allo stesso modo.
+    /// </summary>
     public string FeedUrl { get; init; } = Updater.GitHubFeed;
     public required Version CurrentVersion { get; init; }
     /// <summary>Cartella dei download: accessibile solo a SYSTEM e Administrators.</summary>
@@ -32,10 +34,13 @@ public sealed class UpdaterOptions
 /// <summary>
 /// Controlla le release su GitHub, scarica la nuova versione, ne verifica firma e hash e la fa installare.
 /// Gira nell'agent (SYSTEM): l'installazione non chiede nulla all'utente.
+/// Niente API REST di GitHub (api.github.com): senza token permette 60 richieste l'ora per indirizzo IP, in comune fra
+/// tutti i PC del gruppo e gli altri dispositivi della stessa rete. Il rimando di github.com/…/releases/latest e i link
+/// dei file delle release non hanno quel limite.
 /// </summary>
 public sealed class Updater : IDisposable
 {
-    public const string GitHubFeed = "https://api.github.com/repos/LoLler111/Varco/releases/latest";
+    public const string GitHubFeed = "https://github.com/LoLler111/Varco/releases/latest";
 
     private readonly UpdaterOptions _o;
     private readonly HttpClient _http;
@@ -56,7 +61,6 @@ public sealed class Updater : IDisposable
             Timeout = TimeSpan.FromMinutes(10),
         };
         _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("Varco-Updater", options.CurrentVersion.ToString(3)));
-        _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
     }
 
     public UpdateStatusDto Status
@@ -191,29 +195,39 @@ public sealed class Updater : IDisposable
 
     internal async Task<Release?> GetLatestAsync(CancellationToken ct)
     {
-        using var resp = await _http.GetAsync(_o.FeedUrl, ct).ConfigureAwait(false);
+        // HEAD: conta solo dove rimanda il link, non la pagina HTML della release.
+        using var request = new HttpRequestMessage(HttpMethod.Head, _o.FeedUrl);
+        using var resp = await _http.SendAsync(request, ct).ConfigureAwait(false);
         if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) return null; // ancora nessuna release
-        resp.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-        return ParseRelease(doc.RootElement);
+        var latest = (int)resp.StatusCode is >= 300 and < 400 ? resp.Headers.Location : null;
+        if (latest is null)
+        {
+            // HttpClientHandler segue da sé il rimando: l'indirizzo finale è quello della release.
+            resp.EnsureSuccessStatusCode();
+            latest = resp.RequestMessage?.RequestUri;
+        }
+        else if (!latest.IsAbsoluteUri)
+            latest = new Uri(new Uri(_o.FeedUrl), latest);
+        return ReleaseAt(_o.FeedUrl, latest);
     }
 
-    internal static Release? ParseRelease(JsonElement root)
+    /// <summary>
+    /// La release a cui rimanda <paramref name="feedUrl"/> (<c>…/releases/tag/vX.Y.Z</c>), con i link dei suoi file, che
+    /// hanno sempre lo stesso nome. Null se non rimanda a una release (GitHub rimanda all'elenco quando non ce n'è nessuna).
+    /// </summary>
+    internal static Release? ReleaseAt(string feedUrl, Uri? latest)
     {
-        if (root.TryGetProperty("draft", out var d) && d.ValueKind == JsonValueKind.True) return null;
-        if (root.TryGetProperty("prerelease", out var p) && p.ValueKind == JsonValueKind.True) return null;
-        if (!root.TryGetProperty("tag_name", out var tag) || !UpdateSignature.TryParseVersion(tag.GetString(), out var version)) return null;
-        string? exe = null, sig = null;
-        if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
-            foreach (var a in assets.EnumerateArray())
-            {
-                var name = a.TryGetProperty("name", out var n) ? n.GetString() : null;
-                var url = a.TryGetProperty("browser_download_url", out var u) ? u.GetString() : null;
-                if (url is null) continue;
-                if (string.Equals(name, UpdateSignature.ExeAssetName, StringComparison.OrdinalIgnoreCase)) exe = url;
-                else if (string.Equals(name, UpdateSignature.SigAssetName, StringComparison.OrdinalIgnoreCase)) sig = url;
-            }
-        return exe is null || sig is null ? null : new Release(version, exe, sig);
+        const string marker = "/releases/tag/";
+        var path = latest?.AbsolutePath ?? "";
+        var i = path.IndexOf(marker, StringComparison.Ordinal);
+        if (i < 0) return null;
+        var tag = Uri.UnescapeDataString(path[(i + marker.Length)..].TrimEnd('/'));
+        if (tag.Length == 0 || tag.Contains('/') || !UpdateSignature.TryParseVersion(tag, out var version)) return null;
+        var folder = feedUrl.TrimEnd('/');
+        if (folder.EndsWith("/latest", StringComparison.Ordinal))
+            folder = folder[..^"/latest".Length];
+        var download = $"{folder}/download/{Uri.EscapeDataString(tag)}/";
+        return new Release(version, download + UpdateSignature.ExeAssetName, download + UpdateSignature.SigAssetName);
     }
 
     private async Task<string> DownloadAsync(Release r, CancellationToken ct)
