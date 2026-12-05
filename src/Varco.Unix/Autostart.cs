@@ -41,7 +41,7 @@ internal static class Autostart
             PartOf=graphical-session.target
 
             [Service]
-            ExecStart="{Exe}" agent
+            ExecStart="{Exe}" agent --installed
             Restart=always
             RestartSec=2
 
@@ -105,7 +105,7 @@ internal static class Autostart
             <dict>
               <key>Label</key><string>{Label}</string>
               <key>ProgramArguments</key>
-              <array><string>{SecurityElement.Escape(Exe)}</string><string>agent</string></array>
+              <array><string>{SecurityElement.Escape(Exe)}</string><string>agent</string><string>--installed</string></array>
               <key>RunAtLoad</key><true/>
               <key>KeepAlive</key><true/>
               <key>ProcessType</key><string>Interactive</string>

@@ -15,7 +15,8 @@ namespace Varco.Unix;
 /// </summary>
 internal static class UnixAgent
 {
-    public sealed record Options(string ConfigDir, string Pipe, int? Port, int? DiscoveryPort, bool Console, bool NoInput, bool Verbose);
+    public sealed record Options(string ConfigDir, string Pipe, int? Port, int? DiscoveryPort, bool Console, bool NoInput, bool Verbose,
+        bool Installed = false);
 
     public static async Task<int> RunAsync(Options o)
     {
@@ -96,12 +97,20 @@ internal static class UnixAgent
             host.Coordinator.MediaKeysFollowAudio = () => false;
         }
 
+        var exit = new TaskCompletionSource();
         using var control = new ControlServer(host, o.Pipe);
         control.Start();
         await host.StartAsync();
 
+        // Aggiornamenti automatici solo per l'agent avviato da systemd o launchd (varco install), non in sviluppo.
+        if (o.Installed && !o.NoInput)
+        {
+            if (UnixUpdate.CannotUpdateReason() is { } why) Log.Info($"Aggiornamenti automatici non disponibili: {why}");
+            else host.EnableUpdates(UnixUpdate.AssetName, path => UnixUpdate.Install(path, () => exit.TrySetResult()),
+                UnixUpdate.AutoInstall, OperatingSystem.IsMacOS() ? UnixUpdate.MacWaitingMessage : null);
+        }
+
         using var watch = new Watcher(host);
-        var exit = new TaskCompletionSource();
         System.Console.CancelKeyPress += (_, e) => { e.Cancel = true; exit.TrySetResult(); };
         AppDomain.CurrentDomain.ProcessExit += (_, _) => exit.TrySetResult();
         using var term = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM,
@@ -123,6 +132,7 @@ internal static class UnixAgent
         private readonly VarcoHost _host;
         private readonly Timer _timer;
         private Guid? _notified;
+        private string? _updateNotified;
         private DateTime _lastTick = DateTime.UtcNow;
 
         public Watcher(VarcoHost host)
@@ -142,6 +152,12 @@ internal static class UnixAgent
                     _host.OnResume();
                 }
                 _lastTick = now;
+
+                if (_host.Updater?.Status is { State: "Waiting", Latest: { } latest } && OperatingSystem.IsMacOS() && _updateNotified != latest)
+                {
+                    _updateNotified = latest;
+                    Platform.Notify($"Varco {latest} disponibile", "Per installarlo scrivi «varco update» in un terminale.");
+                }
 
                 var pair = _host.GetStatus().IncomingPair;
                 if (pair is null) { _notified = null; return; }

@@ -28,6 +28,7 @@ internal static class Program
           forget <PC>           rimuove un PC spento dal gruppo
           pause | resume        disattiva o riattiva la connessione
           reconnect             riapre subito tutte le connessioni
+          update [--all]        installa subito la nuova versione (con --all anche sugli altri PC)
           logs                  cartella dei log
           version
 
@@ -52,7 +53,8 @@ internal static class Program
                     Arg(args, "--discovery-port") is { } d ? int.Parse(d) : null,
                     Console: args.Contains("--console") || !Console.IsOutputRedirected && Environment.GetEnvironmentVariable("INVOCATION_ID") is null,
                     NoInput: args.Contains("--no-input"),
-                    Verbose: args.Contains("--verbose"))),
+                    Verbose: args.Contains("--verbose"),
+                    Installed: args.Contains("--installed"))),
                 "install" => Autostart.Install(),
                 "uninstall" => Autostart.Uninstall(),
                 "start" => Autostart.Start(),

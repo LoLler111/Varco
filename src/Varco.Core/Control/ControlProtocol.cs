@@ -38,7 +38,7 @@ public sealed class ControlRequest
     /// <summary>
     /// status | pair (Id o Address) | pairAnswer (RequestId, Accept) | pairCancel | forget (Id) | leaveGroup |
     /// setRow (Order) | setLayout (Positions) | addAddress | removeAddress | reconnect | getKey | setKey |
-    /// checkUpdate | installUpdateNow (anche sugli altri PC collegati) | setAutoUpdate (Enabled) | setClipboard (Enabled) | setMonitorStandby (Enabled) | setKeepScreenOnWithAudio (Enabled) |
+    /// checkUpdate | installUpdateNow (anche sugli altri PC collegati) | installUpdateHere | setAutoUpdate (Enabled) | setClipboard (Enabled) | setMonitorStandby (Enabled) | setKeepScreenOnWithAudio (Enabled) |
     /// setEdgeOption (Option = corners | delay | fullscreen | scrollLock, Enabled) |
     /// setInputOption (Option = groupLock | mediaKeys | pointerScale, Enabled) |
     /// setAudio (Id = PC centrale, null = spento; Sources = PC che gli mandano l'audio) |

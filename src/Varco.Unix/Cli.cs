@@ -113,6 +113,17 @@ internal sealed class Cli(string pipe)
                 Console.WriteLine(cmd == "pause" ? "Connessione disattivata." : "Connessione riattivata.");
                 return 0;
 
+            case "update":
+            {
+                var all = args.Contains("--all");
+                var s = (await Send(new ControlRequest { Cmd = all ? "installUpdateNow" : "installUpdateHere" })).Status!;
+                var u = s.Update;
+                Console.WriteLine(u?.Latest is { } v && u.State != "UpToDate"
+                    ? $"Installo Varco {v}{(all ? " su tutti i PC collegati" : "")}: l'agent si riavvia da solo."
+                    : "Controllo la nuova versione: se c'è la installo subito (varco status per vedere a che punto è).");
+                return 0;
+            }
+
             case "reconnect":
                 await Send(new ControlRequest { Cmd = "reconnect" });
                 Console.WriteLine("Riconnessione in corso.");
@@ -207,6 +218,16 @@ internal sealed class Cli(string pipe)
             Console.WriteLine($"\n{req.PeerName} vuole collegarsi, codice {req.Code}: «varco accept» se è uguale a quello sull'altro PC, «varco reject» se no.");
         if (s.OutgoingPair is { State: not ("Done" or "Failed" or "Rejected") } op)
             Console.WriteLine($"\nCollegamento a {op.PeerName} in corso{(op.Code is { } code ? $", codice {code}" : "")}.");
+        if (s.Update is { } up && up.State is not ("UpToDate" or null))
+            Console.WriteLine($"\nAggiornamento: {up.State switch
+            {
+                "Checking" => "controllo in corso",
+                "Downloading" => $"scarico la {up.Latest}",
+                "Waiting" => $"{up.Latest} pronta. {up.Message}",
+                "Installing" => $"installo la {up.Latest}",
+                "Error" => $"non riuscito ({up.Message})",
+                _ => up.State,
+            }}");
         if (s.GroupSettingsBy is { } by && s.GroupSettingsUtc is { } when)
             Console.WriteLine($"\nOpzioni applicate a tutto il gruppo da {by}, {when.ToLocalTime():g}.");
     }
