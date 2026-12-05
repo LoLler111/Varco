@@ -120,8 +120,7 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
     public NetworkNode(Guid id, string name, byte[] groupKey, NodeOptions options)
     {
         _opt = options;
-        _listener = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = true };
-        _listener.Bind(new IPEndPoint(IPAddress.IPv6Any, options.TcpPort));
+        _listener = OpenListener(options.TcpPort);
         _listener.Listen(16);
         ListenPort = ((IPEndPoint)_listener.LocalEndPoint!).Port;
         Me = new LocalIdentity(id, name, ListenPort, groupKey)
@@ -1079,6 +1078,33 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
             s.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
         }
         catch { }
+    }
+
+    /// <summary>
+    /// Socket in ascolto su IPv6 e IPv4 insieme (dual mode). Dove IPv6 manca (Linux con IPv6 disattivato, alcuni
+    /// container) il socket IPv6 non si apre nemmeno: allora solo IPv4, che è comunque quello che usa il rilevamento.
+    /// </summary>
+    private static Socket OpenListener(int port)
+    {
+        if (Socket.OSSupportsIPv6)
+        {
+            Socket? s = null;
+            try
+            {
+                s = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = true };
+                s.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
+                return s;
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressFamilyNotSupported or SocketError.ProtocolNotSupported
+                                                 or SocketError.AddressNotAvailable)
+            {
+                s?.Dispose();
+                Log.Warn($"IPv6 non disponibile ({ex.SocketErrorCode}): ascolto solo su IPv4");
+            }
+        }
+        var v4 = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        v4.Bind(new IPEndPoint(IPAddress.Any, port));
+        return v4;
     }
 
     private static IPAddress Normalize(IPAddress a) => a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a;

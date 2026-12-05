@@ -38,8 +38,8 @@ public sealed class FileTests : IAsyncLifetime
     public void Offer_lists_files_and_folders_with_relative_paths_and_roundtrips()
     {
         var video = MakeFile("video.mp4", 1000);
-        MakeFile(@"Cartella\a.txt", 10);
-        MakeFile(@"Cartella\Sotto\b.bin", 20);
+        MakeFile(Path.Combine("Cartella", "a.txt"), 10);
+        MakeFile(Path.Combine("Cartella", "Sotto", "b.bin"), 20);
         var offers = new FileOffers(DirectFileAccess.Instance);
 
         var offer = offers.Create([video, Path.Combine(_dir, "Cartella")])!;
