@@ -10,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Varco.Core\Varco.Core.csproj" />
+    <InternalsVisibleTo Include="Varco.Tests" />
   </ItemGroup>
 </Project>

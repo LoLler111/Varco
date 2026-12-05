@@ -117,6 +117,11 @@ internal static class UnixAgent
 
         using var watch = new Watcher(host);
         using var desktopWatch = desktop is null ? null : new DesktopWatch(desktop, host, store, lastInput);
+        using var standby = desktop is null || desktopWatch is null ? null : new MonitorStandby(
+            OperatingSystem.IsMacOS() ? Mac.AvServiceMonitors.Enumerate : Linux.I2cMonitors.Enumerate,
+            desktop, () => store.Current.MonitorStandby, () => store.Current.KeepScreenOnWithAudio, () => desktopWatch.Playing,
+            Path.Combine(o.ConfigDir, "monitor-standby.txt"));
+        if (standby is not null) host.Coordinator.ModeChanged += standby.OnModeChanged;
         System.Console.CancelKeyPress += (_, e) => { e.Cancel = true; exit.TrySetResult(); };
         AppDomain.CurrentDomain.ProcessExit += (_, _) => exit.TrySetResult();
         using var term = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM,
