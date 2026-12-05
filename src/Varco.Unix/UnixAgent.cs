@@ -48,6 +48,8 @@ internal static class UnixAgent
         Action<InputMode, Guid?>? onMode = null;
         Action<InputCoordinator>? attach = null;
         IDisposable? toDispose = null;
+        IDesktop? desktop = null;
+        Linux.X11Input? x11 = null;
         try
         {
             if (o.NoInput) platform = new NullInput();
@@ -56,6 +58,8 @@ internal static class UnixAgent
                 Platform.EnsureX11();
                 var x = Linux.X11Input.Open();
                 platform = x;
+                x11 = x;
+                desktop = new Linux.LinuxDesktop(x);
                 toDispose = x;
                 lastInput = () => x.LastPhysicalInputMs;
                 onMode = x.OnModeChanged;
@@ -67,6 +71,7 @@ internal static class UnixAgent
             {
                 var m = Mac.MacInput.Open();
                 platform = m;
+                desktop = new Mac.MacDesktop();
                 toDispose = m;
                 lastInput = () => m.LastPhysicalInputMs;
                 onMode = m.OnModeChanged;
@@ -90,11 +95,11 @@ internal static class UnixAgent
         host.LastPhysicalInput = lastInput;
         host.LockWorkstation = Platform.LockScreen;
         host.Coordinator.AlternateEscapeVk = 0x1B; // Ctrl+Alt+Esc, vedi InputCoordinator.AlternateEscapeVk
-        if (OperatingSystem.IsLinux())
+        if (x11 is not null)
         {
-            // Su X11 Varco vede i tasti multimediali ma non può fermarli (senza prendere tutta la tastiera): se li mandasse
-            // al PC che suona agirebbero anche qui. Restano su questo PC.
-            host.Coordinator.MediaKeysFollowAudio = () => false;
+            // Se il desktop ha già preso i tasti multimediali Varco li vede ma non può fermarli: mandati al PC che suona
+            // agirebbero anche qui. Allora restano su questo PC (vedi X11Input.MediaKeysGrabbed).
+            host.Coordinator.MediaKeysFollowAudio = () => x11.MediaKeysGrabbed && store.Current.MediaKeysFollowAudio;
         }
 
         var exit = new TaskCompletionSource();
@@ -111,6 +116,7 @@ internal static class UnixAgent
         }
 
         using var watch = new Watcher(host);
+        using var desktopWatch = desktop is null ? null : new DesktopWatch(desktop, host, store, lastInput);
         System.Console.CancelKeyPress += (_, e) => { e.Cancel = true; exit.TrySetResult(); };
         AppDomain.CurrentDomain.ProcessExit += (_, _) => exit.TrySetResult();
         using var term = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM,

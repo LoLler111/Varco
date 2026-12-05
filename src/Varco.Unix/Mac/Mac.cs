@@ -17,7 +17,7 @@ internal static unsafe partial class Mac
 
     // tipi di evento (CGEventType)
     public const uint LeftMouseDown = 1, LeftMouseUp = 2, RightMouseDown = 3, RightMouseUp = 4, MouseMoved = 5,
-        LeftMouseDragged = 6, RightMouseDragged = 7, KeyDown = 10, KeyUp = 11, FlagsChanged = 12, ScrollWheel = 22,
+        LeftMouseDragged = 6, RightMouseDragged = 7, KeyDown = 10, KeyUp = 11, FlagsChanged = 12, SystemDefined = 14, ScrollWheel = 22,
         OtherMouseDown = 25, OtherMouseUp = 26, OtherMouseDragged = 27,
         TapDisabledByTimeout = 0xFFFFFFFE, TapDisabledByUserInput = 0xFFFFFFFF;
 
@@ -79,6 +79,59 @@ internal static unsafe partial class Mac
     public const uint kCFStringEncodingUTF8 = 0x08000100;
 
     [LibraryImport(ApplicationServices)] [return: MarshalAs(UnmanagedType.U1)] public static partial bool AXIsProcessTrusted();
+
+    // sessione, risparmio energetico, audio
+    private const string IOKit = "/System/Library/Frameworks/IOKit.framework/IOKit";
+    private const string CoreAudio = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio";
+
+    [LibraryImport(CoreGraphics)] public static partial nint CGSessionCopyCurrentDictionary();
+    [LibraryImport(CoreFoundation)] public static partial nint CFDictionaryGetValue(nint dict, nint key);
+    [LibraryImport(CoreFoundation)] [return: MarshalAs(UnmanagedType.U1)] public static partial bool CFNumberGetValue(nint number, int type, void* value);
+    public const int kCFNumberSInt32Type = 3, kCFNumberSInt64Type = 4;
+
+    [LibraryImport(IOKit)] public static partial int IOPMAssertionCreateWithName(nint type, uint level, nint name, out uint id);
+    [LibraryImport(IOKit)] public static partial int IOPMAssertionRelease(uint id);
+    [LibraryImport(IOKit)] public static partial int IOPMCopyAssertionsStatus(out nint status);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct AudioPropertyAddress { public uint Selector, Scope, Element; }
+
+    [LibraryImport(CoreAudio)]
+    public static partial int AudioObjectGetPropertyDataSize(uint obj, AudioPropertyAddress* address, uint qualifierSize, void* qualifier, out uint size);
+    [LibraryImport(CoreAudio)]
+    public static partial int AudioObjectGetPropertyData(uint obj, AudioPropertyAddress* address, uint qualifierSize, void* qualifier, ref uint size, void* data);
+    public const uint AudioSystemObject = 1;
+
+    /// <summary>I codici di quattro lettere di Core Audio ('dOut' ecc.).</summary>
+    public static uint FourCC(string s) => (uint)(s[0] << 24 | s[1] << 16 | s[2] << 8 | s[3]);
+
+    public static AudioPropertyAddress Address(string selector, string scope = "glob") =>
+        new() { Selector = FourCC(selector), Scope = FourCC(scope), Element = 0 };
+
+    /// <summary>Una proprietà di tipo semplice (UInt32, Float64…) di un oggetto Core Audio; null se non c'è.</summary>
+    public static T? AudioProperty<T>(uint obj, string selector, string scope = "glob", uint? qualifier = null) where T : unmanaged
+    {
+        var addr = Address(selector, scope);
+        T value = default;
+        var size = (uint)sizeof(T);
+        var q = qualifier ?? 0;
+        var rc = AudioObjectGetPropertyData(obj, &addr, qualifier is null ? 0u : 4u, qualifier is null ? null : &q, ref size, &value);
+        return rc == 0 ? value : null;
+    }
+
+    /// <summary>Una proprietà che è un elenco di oggetti Core Audio (UInt32).</summary>
+    public static uint[] AudioObjectList(uint obj, string selector)
+    {
+        var addr = Address(selector);
+        if (AudioObjectGetPropertyDataSize(obj, &addr, 0, null, out var size) != 0 || size == 0) return [];
+        var list = new uint[size / 4];
+        fixed (uint* p = list)
+            if (AudioObjectGetPropertyData(obj, &addr, 0, null, ref size, p) != 0) return [];
+        return list[..(int)(size / 4)];
+    }
+
+    /// <summary>Una CFString (da rilasciare con CFRelease).</summary>
+    public static nint CFString(string s) => CFStringCreateWithCString(0, s, kCFStringEncodingUTF8);
 
     [LibraryImport(HIToolbox)] public static partial byte LMGetKbdType();
     [LibraryImport(HIToolbox)] public static partial uint KBGetLayoutType(short keyboardType);

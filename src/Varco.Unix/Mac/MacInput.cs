@@ -15,6 +15,8 @@ namespace Varco.Unix.Mac;
 ///  • Sul PC comandato l'input si inietta con CGEventPost, marcato con un valore in kCGEventSourceUserData per non
 ///    scambiarlo per input fisico. Il doppio clic va dichiarato (kCGMouseEventClickState), e i modificatori vanno messi
 ///    a mano in ogni evento.
+///  • I tasti multimediali (volume, play/pausa, brani) non sono tasti: sono eventi "di sistema" (NSSystemDefined, sottotipo
+///    8) con il codice NX_KEYTYPE_* nei dati. Si leggono e si creano con NSEvent.
 /// Le coordinate sono in punti (come tutto su macOS), non in pixel: sui Retina un monitor 4K vale 1920×1080 nel layout.
 /// </summary>
 internal sealed unsafe class MacInput : IInputPlatform, IDisposable
@@ -75,6 +77,7 @@ internal sealed unsafe class MacInput : IInputPlatform, IDisposable
         input._started.Wait(5000);
         if (input._startError is { } err) throw new InvalidOperationException(err);
         input._injectThread.Start();
+        try { Mac.LoadAppKit(); } catch (Exception ex) { Log.Warn($"macOS: AppKit non caricato, niente tasti multimediali ({ex.Message})"); }
         input.AllowCursorHidingInBackground();
         Log.Info($"macOS: event tap attivo, tastiera {(input._iso ? "ISO" : "ANSI")}");
         return input;
@@ -109,7 +112,7 @@ internal sealed unsafe class MacInput : IInputPlatform, IDisposable
         ulong mask = 0;
         foreach (var t in new[] { Mac.LeftMouseDown, Mac.LeftMouseUp, Mac.RightMouseDown, Mac.RightMouseUp, Mac.MouseMoved,
                      Mac.LeftMouseDragged, Mac.RightMouseDragged, Mac.KeyDown, Mac.KeyUp, Mac.FlagsChanged, Mac.ScrollWheel,
-                     Mac.OtherMouseDown, Mac.OtherMouseUp, Mac.OtherMouseDragged })
+                     Mac.OtherMouseDown, Mac.OtherMouseUp, Mac.OtherMouseDragged, Mac.SystemDefined })
             mask |= 1UL << (int)t;
         _tap = Mac.CGEventTapCreate(Mac.SessionEventTap, Mac.HeadInsertEventTap, Mac.TapOptionDefault, mask,
             (nint)(delegate* unmanaged<nint, uint, nint, nint, nint>)&OnTap, GCHandle.ToIntPtr(_self));
@@ -155,6 +158,7 @@ internal sealed unsafe class MacInput : IInputPlatform, IDisposable
             return false;
         }
         if (Mac.CGEventGetIntegerValueField(ev, Mac.EventSourceUserData) == Marker) return false; // iniettato da Varco
+        if (type == Mac.SystemDefined) return OnSystemDefined(ev);
         Interlocked.Exchange(ref _lastPhysical, Environment.TickCount64);
         var c = Coordinator;
         if (c is null) return false;
@@ -258,6 +262,71 @@ internal sealed unsafe class MacInput : IInputPlatform, IDisposable
             if (!d) _modsDown.Remove(code);
         }
         return c.OnLocalKey(k.Vk, k.Scan, k.Flags(up: !d));
+    }
+
+    // ───────────────────────────── tasti multimediali ─────────────────────────────
+
+    /// <summary>NX_KEYTYPE_* → tasto di Windows (VK, scancode con E0).</summary>
+    private static PcKey? MediaKey(int nx) => nx switch
+    {
+        0 => new PcKey(0xAF, 0x30, true),        // volume su
+        1 => new PcKey(0xAE, 0x2E, true),        // volume giù
+        7 => new PcKey(0xAD, 0x20, true),        // muto
+        16 => new PcKey(0xB3, 0x22, true),       // play/pausa
+        17 or 19 => new PcKey(0xB0, 0x19, true), // successivo (o avanti veloce)
+        18 or 20 => new PcKey(0xB1, 0x10, true), // precedente (o indietro)
+        _ => null,
+    };
+
+    private static int? NxOf(ushort vk) => vk switch
+    {
+        0xAF => 0, 0xAE => 1, 0xAD => 7, 0xB3 => 16, 0xB0 => 17, 0xB1 => 18,
+        _ => null,
+    };
+
+    /// <summary>Tasti multimediali iniettati da poco (codice NX → quando): non vanno presi per tasti premuti qui.</summary>
+    private readonly ConcurrentDictionary<int, long> _injectedMedia = new();
+
+    private bool OnSystemDefined(nint ev)
+    {
+        int subtype, nx, state;
+        var pool = Mac.objc_autoreleasePoolPush();
+        try
+        {
+            var ns = Mac.Send(Mac.objc_getClass("NSEvent"), Mac.sel_registerName("eventWithCGEvent:"), ev);
+            if (ns == 0) return false;
+            subtype = (short)Mac.Send(ns, Mac.sel_registerName("subtype"));
+            var data1 = (long)Mac.Send(ns, Mac.sel_registerName("data1"));
+            nx = (int)((data1 & 0xFFFF0000) >> 16);
+            state = (int)((data1 & 0xFF00) >> 8);
+        }
+        finally { Mac.objc_autoreleasePoolPop(pool); }
+        if (subtype != 8 || MediaKey(nx) is not { } key || state is not (0xA or 0xB)) return false;
+        if (_injectedMedia.TryGetValue(nx, out var at) && Environment.TickCount64 - at < 300) return false;
+        Interlocked.Exchange(ref _lastPhysical, Environment.TickCount64);
+        return Coordinator is { } c && c.OnLocalKey(key.Vk, key.Scan, key.Flags(up: state == 0xB));
+    }
+
+    /// <summary>Un tasto multimediale da un altro PC: un evento di sistema come quello della tastiera Apple.</summary>
+    private void PostMediaKey(int nx, bool down)
+    {
+        _injectedMedia[nx] = Environment.TickCount64;
+        var pool = Mac.objc_autoreleasePoolPush();
+        try
+        {
+            var flags = (nuint)(down ? 0xA00 : 0xB00);
+            var data1 = (nint)((nx << 16) | ((down ? 0xA : 0xB) << 8));
+            var msgSend = (delegate* unmanaged<nint, nint, nuint, Mac.CGPoint, nuint, double, nint, nint, short, nint, nint, nint>)
+                NativeLibrary.GetExport(NativeLibrary.Load("/usr/lib/libobjc.A.dylib"), "objc_msgSend");
+            var ns = msgSend(Mac.objc_getClass("NSEvent"),
+                Mac.sel_registerName("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"),
+                Mac.SystemDefined, new Mac.CGPoint(0, 0), flags, 0, 0, 0, 8, data1, -1);
+            var cg = ns == 0 ? 0 : Mac.Send(ns, Mac.sel_registerName("CGEvent"));
+            if (cg == 0) return;
+            Mac.CGEventSetIntegerValueField(cg, Mac.EventSourceUserData, Marker);
+            Mac.CGEventPost(Mac.HIDEventTap, cg); // l'evento appartiene a NSEvent: niente CFRelease
+        }
+        finally { Mac.objc_autoreleasePoolPop(pool); }
     }
 
     // ───────────────────────────── IInputPlatform ─────────────────────────────
@@ -384,6 +453,11 @@ internal sealed unsafe class MacInput : IInputPlatform, IDisposable
 
     public void InjectKey(ushort vk, ushort scan, KeyFlags flags)
     {
+        if (NxOf(vk) is int nx)
+        {
+            PostMediaKey(nx, !flags.HasFlag(KeyFlags.Up));
+            return;
+        }
         if (KeyMap.ToMac(vk, scan, flags, _iso) is not int code)
         {
             Log.Debug($"Tasto senza equivalente su macOS: VK {vk:X2}, scancode {scan:X2}");

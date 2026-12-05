@@ -50,6 +50,27 @@ internal static class Platform
         Run("notify-send", "--app-name=Varco", title, text);
     }
 
+    /// <summary>L'uscita di un programma di sistema (al massimo 5 secondi), o null se non c'è o fallisce.</summary>
+    public static string? Output(string file, params string[] args)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(file) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var a in args) psi.ArgumentList.Add(a);
+            using var p = Process.Start(psi);
+            if (p is null) return null;
+            var output = p.StandardOutput.ReadToEndAsync();
+            _ = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(5000)) { p.Kill(); return null; }
+            return p.ExitCode == 0 ? output.Result : null;
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"{file} non disponibile: {ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>Esegue un programma di sistema senza aspettare troppo. False se non c'è o fallisce.</summary>
     public static bool Run(string file, params string[] args)
     {

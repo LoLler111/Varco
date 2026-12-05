@@ -130,6 +130,13 @@ internal static unsafe partial class X11
     [LibraryImport(LibX11)] public static partial int XUngrabPointer(nint d, nint time);
     [LibraryImport(LibX11)] public static partial int XGrabKeyboard(nint d, nint w, int ownerEvents, int pointerMode, int keyboardMode, nint time);
     [LibraryImport(LibX11)] public static partial int XUngrabKeyboard(nint d, nint time);
+    [LibraryImport(LibX11)]
+    public static partial int XGrabKey(nint d, int keycode, uint modifiers, nint grabWindow, int ownerEvents, int pointerMode, int keyboardMode);
+    [LibraryImport(LibX11)] public static partial int XUngrabKey(nint d, int keycode, uint modifiers, nint grabWindow);
+    public const uint AnyModifier = 1 << 15;
+    [LibraryImport(LibX11)] public static partial int XResetScreenSaver(nint d);
+    [LibraryImport(LibX11)]
+    public static partial int XGetScreenSaver(nint d, out int timeout, out int interval, out int preferBlanking, out int allowExposures);
     [LibraryImport(LibX11)] public static partial int XSelectInput(nint d, nint w, nint mask);
 
     [LibraryImport(LibX11)]
@@ -162,6 +169,12 @@ internal static unsafe partial class X11
     [LibraryImport(LibXtst)] public static partial int XTestFakeMotionEvent(nint d, int screen, int x, int y, nint delay);
     [LibraryImport(LibXtst)] public static partial int XTestFakeButtonEvent(nint d, uint button, int isPress, nint delay);
     [LibraryImport(LibXtst)] public static partial int XTestFakeKeyEvent(nint d, uint keycode, int isPress, nint delay);
+    [LibraryImport(LibXtst)] public static partial int XTestFakeRelativeMotionEvent(nint d, int dx, int dy, nint delay);
+
+    private const string LibXext = "libXext.so.6";
+    [LibraryImport(LibXext)] public static partial int DPMSQueryExtension(nint d, out int eventBase, out int errorBase);
+    [LibraryImport(LibXext)] public static partial int DPMSInfo(nint d, out ushort powerLevel, out byte state);
+    [LibraryImport(LibXext)] public static partial int DPMSGetTimeouts(nint d, out ushort standby, out ushort suspend, out ushort off);
     [LibraryImport(LibXtst)] public static partial int XTestQueryExtension(nint d, out int eventBase, out int errorBase, out int major, out int minor);
 
     [LibraryImport(LibXfixes)] public static partial void XFixesHideCursor(nint d, nint w);
@@ -180,9 +193,17 @@ internal static unsafe partial class X11
     private static int OnError(nint display, nint error)
     {
         var code = ((byte*)error)[32 + 0]; // XErrorEvent: type, display, resourceid, serial, error_code
+        LastErrorCode = code;
+        Interlocked.Increment(ref _errors);
         Varco.Core.Log.Debug($"Errore X11 {code} (ignorato)");
         return 0;
     }
+
+    private static int _errors;
+    /// <summary>Errori X arrivati finora: si confronta prima e dopo un XSync per sapere se una richiesta è fallita.</summary>
+    public static int ErrorCount => Volatile.Read(ref _errors);
+    public static byte LastErrorCode { get; private set; }
+    public const byte BadAccess = 10;
 
     public static void InstallErrorHandler() => XSetErrorHandler((nint)(delegate* unmanaged<nint, nint, int>)&OnError);
 

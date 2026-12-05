@@ -16,6 +16,8 @@ namespace Varco.Unix.Linux;
 ///    da lì, con l'accelerazione di X già applicata (come l'hook di Windows).
 ///  • Sul PC comandato l'input arriva con XTest. I tasti viaggiano come scancode di Windows: in X11 il keycode è il codice
 ///    evdev più 8 (vedi <see cref="KeyMap"/>).
+///  • I tasti multimediali si prendono con XGrabKey, se il desktop non li ha già presi: così Varco può mandarli al PC che
+///    suona invece di lasciarli anche qui (vedi <see cref="MediaKeysGrabbed"/>).
 /// Tutto Xlib gira su un thread solo (<see cref="Post"/>), come vuole l'interfaccia.
 /// </summary>
 internal sealed unsafe class X11Input : IInputPlatform, IDisposable
@@ -34,6 +36,20 @@ internal sealed unsafe class X11Input : IInputPlatform, IDisposable
     private long _monitorsAt;
     private readonly object _monitorGate = new();
     private readonly nint _atomActiveWindow, _atomWmState, _atomFullscreen;
+
+    /// <summary>Codici evdev di muto, volume giù/su, brano successivo, play/pausa, brano precedente, stop.</summary>
+    private static readonly int[] MediaEvdev = [113, 114, 115, 163, 164, 165, 166];
+    /// <summary>Keycode X11 dei tasti multimediali presi da Varco; vuoto se il desktop li usa già.</summary>
+    private readonly HashSet<int> _mediaKeycodes = [];
+    /// <summary>Tasti multimediali premuti che restano a questo PC: al rilascio si rifanno qui, senza la presa di Varco.</summary>
+    private readonly HashSet<int> _replayLocal = [];
+
+    /// <summary>
+    /// Varco ha i tasti multimediali tutti per sé, quindi può mandarli altrove senza che agiscano anche qui. Se il desktop
+    /// li ha già presi (GNOME, KDE, Xfce con il plugin del volume…) X11 non li dà a nessun altro: restano a questo PC.
+    /// </summary>
+    public bool MediaKeysGrabbed => Volatile.Read(ref _mediaGrabbed);
+    private bool _mediaGrabbed;
 
     public InputCoordinator? Coordinator { get; set; }
 
@@ -69,6 +85,7 @@ internal sealed unsafe class X11Input : IInputPlatform, IDisposable
         var m = new X11.XIEventMask { DeviceId = X11.XIAllMasterDevices, MaskLen = 3, Mask = mask };
         X11.XISelectEvents(_d, _root, &m, 1);
         FindXTestDevices();
+        GrabMediaKeys();
         // Tasto tenuto premuto: solo pressioni ripetute, senza i rilasci finti che X11 metterebbe fra una e l'altra.
         X11.XkbSetDetectableAutoRepeat(_d, 1, out _);
         X11.XFlush(_d);
@@ -104,6 +121,26 @@ internal sealed unsafe class X11Input : IInputPlatform, IDisposable
         Log.Info($"X11: dispositivi XTest {string.Join(", ", _xtestDevices)} (input simulato, non conta come fisico)");
     }
 
+    private void GrabMediaKeys()
+    {
+        if (Environment.GetEnvironmentVariable("VARCO_NO_MEDIA_GRAB") == "1") return;
+        var before = X11.ErrorCount;
+        foreach (var ev in MediaEvdev)
+            X11.XGrabKey(_d, ev + 8, X11.AnyModifier, _root, 0, X11.GrabModeAsync, X11.GrabModeAsync);
+        X11.XSync(_d, 0);
+        if (X11.ErrorCount == before)
+        {
+            foreach (var ev in MediaEvdev) _mediaKeycodes.Add(ev + 8);
+            Volatile.Write(ref _mediaGrabbed, true);
+            Log.Info("X11: tasti multimediali presi da Varco (vanno al PC che suona)");
+            return;
+        }
+        // Tutti o nessuno: con metà dei tasti al desktop il comportamento sarebbe incomprensibile.
+        foreach (var ev in MediaEvdev) X11.XUngrabKey(_d, ev + 8, X11.AnyModifier, _root);
+        X11.XSync(_d, 0);
+        Log.Info("X11: il desktop usa già i tasti multimediali, restano a questo PC (non vanno al PC che suona)");
+    }
+
     // ───────────────────────────── ciclo degli eventi ─────────────────────────────
 
     private void Loop()
@@ -123,6 +160,7 @@ internal sealed unsafe class X11Input : IInputPlatform, IDisposable
                     X11.XNextEvent(_d, out e);
                     if (e.Type == X11.GenericEvent) moved |= OnGeneric(&e);
                     else if (_grabbed) moved |= OnGrabbed(&e);
+                    else if (e.Type is X11.KeyPress or X11.KeyRelease) OnCoreKey((int)e.UInt(84), e.Type == X11.KeyRelease);
                 }
                 // Un solo XQueryPointer per tutti i movimenti in coda: i mouse a 1000 Hz ne mandano molti.
                 if (moved) OnMotion();
@@ -172,6 +210,7 @@ internal sealed unsafe class X11Input : IInputPlatform, IDisposable
                     return false;
                 case X11.XI_RawKeyPress:
                 case X11.XI_RawKeyRelease:
+                    if (_mediaKeycodes.Contains(raw->Detail)) return false; // arriva come evento normale (presa di Varco)
                     if (KeyMap.FromEvdev(raw->Detail - 8) is { } k)
                         c.OnLocalKey(k.Vk, k.Scan, k.Flags(up: cookie.EvType == X11.XI_RawKeyRelease));
                     return false;
@@ -201,11 +240,46 @@ internal sealed unsafe class X11Input : IInputPlatform, IDisposable
                 return false;
             case X11.KeyPress:
             case X11.KeyRelease:
-                if (KeyMap.FromEvdev((int)e->UInt(84) - 8) is { } k)
-                    c.OnLocalKey(k.Vk, k.Scan, k.Flags(up: e->Type == X11.KeyRelease));
+                OnCoreKey((int)e->UInt(84), e->Type == X11.KeyRelease);
                 return false;
         }
         return false;
+    }
+
+    /// <summary>
+    /// Un tasto arrivato per una presa di Varco: tutta la tastiera mentre si comanda un altro PC, oppure un tasto
+    /// multimediale. Un tasto multimediale che resta a questo PC (suona qui) non è arrivato a nessun altro: si rifà qui.
+    /// </summary>
+    private void OnCoreKey(int keycode, bool up)
+    {
+        Interlocked.Exchange(ref _lastPhysical, Environment.TickCount64);
+        if (Coordinator is not { } c || KeyMap.FromEvdev(keycode - 8) is not { } k) return;
+        var taken = c.OnLocalKey(k.Vk, k.Scan, k.Flags(up));
+        if (!KeyCodes.IsMediaKey(k.Vk) || (!_grabbed && !_mediaKeycodes.Contains(keycode))) return;
+        if (!up)
+        {
+            if (!taken) _replayLocal.Add(keycode);
+            return;
+        }
+        if (_replayLocal.Remove(keycode)) ReplayLocally(keycode);
+    }
+
+    /// <summary>
+    /// Rifà un tasto su questo PC senza le prese di Varco, così arriva al desktop o all'app come se Varco non ci fosse.
+    /// Pressione e rilascio insieme, al rilascio: fra i due il desktop avrebbe la tastiera e Varco non potrebbe riprenderla.
+    /// </summary>
+    private void ReplayLocally(int keycode)
+    {
+        var passive = _mediaKeycodes.Contains(keycode);
+        Log.Debug($"Tasto multimediale {keycode} rifatto su questo PC");
+        if (_grabbed) X11.XUngrabKeyboard(_d, X11.CurrentTime);
+        if (passive) X11.XUngrabKey(_d, keycode, X11.AnyModifier, _root);
+        X11.XTestFakeKeyEvent(_d, (uint)keycode, 1, 0);
+        X11.XTestFakeKeyEvent(_d, (uint)keycode, 0, 0);
+        X11.XSync(_d, 0);
+        if (passive) X11.XGrabKey(_d, keycode, X11.AnyModifier, _root, 0, X11.GrabModeAsync, X11.GrabModeAsync);
+        if (_grabbed) X11.XGrabKeyboard(_d, _root, 0, X11.GrabModeAsync, X11.GrabModeAsync, X11.CurrentTime);
+        X11.XFlush(_d);
     }
 
     private void OnButton(InputCoordinator c, int button, bool down)
@@ -249,6 +323,40 @@ internal sealed unsafe class X11Input : IInputPlatform, IDisposable
     private (int X, int Y) _park;
 
     // ───────────────────────────── IInputPlatform ─────────────────────────────
+
+    /// <summary>Esegue sul thread di Xlib e aspetta il risultato (al massimo 2 secondi, poi il valore predefinito).</summary>
+    public T Invoke<T>(Func<T> func)
+    {
+        if (Environment.CurrentManagedThreadId == _thread.ManagedThreadId) return func();
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Post(() =>
+        {
+            try { tcs.SetResult(func()); }
+            catch (Exception ex) { tcs.SetException(ex); }
+        });
+        return tcs.Task.Wait(2000) ? tcs.Task.Result : default!;
+    }
+
+    /// <summary>
+    /// Come un tocco del mouse per il conto dell'inattività del server X (salvaschermo, DPMS, e il contatore IDLETIME da
+    /// cui i desktop decidono quando spegnere lo schermo e bloccare): un movimento nullo con XTest, che non sposta niente.
+    /// </summary>
+    public void PokeIdle() => Post(() =>
+    {
+        X11.XResetScreenSaver(_d);
+        X11.XTestFakeRelativeMotionEvent(_d, 0, 0, 0);
+    });
+
+    /// <summary>Spegnimento dello schermo secondo il server X (DPMS o salvaschermo), in secondi; 0 = mai.</summary>
+    public int ScreenSaverTimeoutSeconds() => Invoke(() =>
+    {
+        var values = new List<int>();
+        if (X11.DPMSQueryExtension(_d, out _, out _) != 0 && X11.DPMSInfo(_d, out _, out var enabled) != 0 && enabled != 0
+            && X11.DPMSGetTimeouts(_d, out var standby, out var suspend, out var off) != 0)
+            values.AddRange(new[] { standby, suspend, off }.Where(v => v > 0).Select(v => (int)v));
+        if (X11.XGetScreenSaver(_d, out var timeout, out _, out _, out _) != 0 && timeout > 0) values.Add(timeout);
+        return values.Count > 0 ? values.Min() : 0;
+    });
 
     public void Post(Action action)
     {
@@ -389,7 +497,16 @@ internal sealed unsafe class X11Input : IInputPlatform, IDisposable
             Log.Debug($"Tasto senza equivalente su Linux: VK {vk:X2}, scancode {scan:X2}");
             return;
         }
-        X11.XTestFakeKeyEvent(_d, (uint)(code + 8), flags.HasFlag(KeyFlags.Up) ? 0 : 1, 0);
+        var keycode = code + 8;
+        // Un tasto multimediale preso da Varco tornerebbe a Varco come se fosse premuto qui: lo inietto senza la presa.
+        var passive = _mediaKeycodes.Contains(keycode);
+        if (passive) X11.XUngrabKey(_d, keycode, X11.AnyModifier, _root);
+        X11.XTestFakeKeyEvent(_d, (uint)keycode, flags.HasFlag(KeyFlags.Up) ? 0 : 1, 0);
+        if (passive)
+        {
+            X11.XSync(_d, 0);
+            X11.XGrabKey(_d, keycode, X11.AnyModifier, _root, 0, X11.GrabModeAsync, X11.GrabModeAsync);
+        }
         X11.XFlush(_d);
         Log.Debug($"Tasto iniettato: VK {vk:X2} scancode {scan:X2}{(flags.HasFlag(KeyFlags.Extended) ? " E0" : "")} → keycode X11 {code + 8}{(flags.HasFlag(KeyFlags.Up) ? " su" : " giù")}");
     }
