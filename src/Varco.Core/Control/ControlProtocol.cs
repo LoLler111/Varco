@@ -20,6 +20,17 @@ public static class ControlProtocol
     public const string SasEventName = @"Global\Varco.SAS";
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// La pipe dell'agent di questo PC. Su Linux e macOS è un socket Unix nella cartella della configurazione, accessibile
+    /// solo all'utente: in /tmp, dove .NET metterebbe una pipe con un nome semplice, due utenti si pesterebbero i piedi.
+    /// </summary>
+    public static string DefaultPipeName => OperatingSystem.IsWindows()
+        ? PipeName
+        : Path.Combine(Config.ConfigStore.DefaultDirectory, "control.sock");
+
+    /// <summary>Su Linux e macOS il socket della pipe è solo dell'utente che l'ha creato, e il client lo controlla.</summary>
+    public static PipeOptions Options => PipeOptions.Asynchronous | (OperatingSystem.IsWindows() ? PipeOptions.None : PipeOptions.CurrentUserOnly);
 }
 
 public sealed class ControlRequest
@@ -245,10 +256,10 @@ public sealed class PeerDto
 
 public static class ControlClient
 {
-    public static async Task<ControlResponse> SendAsync(ControlRequest request, int timeoutMs = 1500)
+    public static async Task<ControlResponse> SendAsync(ControlRequest request, int timeoutMs = 1500, string? pipeName = null)
     {
         using var cts = new CancellationTokenSource(timeoutMs);
-        await using var pipe = new NamedPipeClientStream(".", ControlProtocol.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await using var pipe = new NamedPipeClientStream(".", pipeName ?? ControlProtocol.DefaultPipeName, PipeDirection.InOut, ControlProtocol.Options);
         await pipe.ConnectAsync(cts.Token).ConfigureAwait(false);
         var line = JsonSerializer.Serialize(request, ControlProtocol.Json) + "\n";
         await pipe.WriteAsync(Encoding.UTF8.GetBytes(line), cts.Token).ConfigureAwait(false);

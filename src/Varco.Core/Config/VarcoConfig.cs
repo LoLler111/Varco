@@ -130,8 +130,22 @@ public sealed class ConfigStore
         Current = Load();
     }
 
-    public static string DefaultDirectory =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Varco");
+    /// <summary>
+    /// Windows: %ProgramData%\Varco (l'agent gira come SYSTEM). Linux e macOS: la cartella dell'utente, perché lì l'agent
+    /// gira con l'utente collegato (~/.config/varco, o $XDG_CONFIG_HOME/varco; ~/Library/Application Support/Varco).
+    /// </summary>
+    public static string DefaultDirectory
+    {
+        get
+        {
+            if (OperatingSystem.IsWindows())
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Varco");
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (OperatingSystem.IsMacOS()) return Path.Combine(home, "Library", "Application Support", "Varco");
+            var xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+            return Path.Combine(string.IsNullOrEmpty(xdg) || !Path.IsPathRooted(xdg) ? Path.Combine(home, ".config") : xdg, "varco");
+        }
+    }
 
     private VarcoConfig Load()
     {
@@ -187,12 +201,24 @@ public sealed class ConfigStore
         }
     }
 
-    private void EnsureDirectory() => System.IO.Directory.CreateDirectory(Directory);
+    private void EnsureDirectory()
+    {
+        if (OperatingSystem.IsWindows()) System.IO.Directory.CreateDirectory(Directory);
+        else System.IO.Directory.CreateDirectory(Directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
 
-    /// <summary>Il file contiene la chiave di gruppo: accesso solo a SYSTEM, Administrators e all'utente corrente.</summary>
+    /// <summary>
+    /// Il file contiene la chiave di gruppo: accesso solo a SYSTEM, Administrators e all'utente corrente. Su Linux e macOS
+    /// solo all'utente (0600).
+    /// </summary>
     private static void Protect(string file)
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows())
+        {
+            try { File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
+            catch (Exception ex) { Log.Warn($"Impossibile impostare i permessi di {file}: {ex.Message}"); }
+            return;
+        }
         try
         {
             var sec = new FileSecurity();
