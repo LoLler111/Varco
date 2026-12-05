@@ -820,6 +820,31 @@ public partial class CoordinatorTests
     }
 
     [Fact]
+    public void Ctrl_Alt_Esc_returns_home_only_where_the_platform_asks_for_it()
+    {
+        // Senza tasto alternativo (Windows) Ctrl+Alt+Esc passa al PC comandato come sempre.
+        var (c, net, _, other) = Setup();
+        c.OnLocalMouseMove(1919, 540);
+        c.OnLocalKey(0xA2, 0x1D, KeyFlags.None);
+        c.OnLocalKey(0xA4, 0x38, KeyFlags.None);
+        Assert.True(c.OnLocalKey(0x1B, 0x01, KeyFlags.None));
+        Assert.Equal(InputMode.Controlling, c.Mode);
+        Assert.Contains(net.Sent, s => s.To == other && s.Msg is KeyMsg { Vk: 0x1B });
+
+        // Linux e macOS: F12 non arriva (o è il volume), quindi vale anche Esc.
+        var (c2, net2, _, other2) = Setup();
+        c2.AlternateEscapeVk = 0x1B;
+        c2.OnLocalMouseMove(1919, 540);
+        c2.OnLocalKey(0xA2, 0x1D, KeyFlags.None);
+        c2.OnLocalKey(0xA4, 0x38, KeyFlags.None);
+        Assert.True(c2.OnLocalKey(0x1B, 0x01, KeyFlags.None));
+        Assert.Equal(InputMode.Local, c2.Mode);
+        Assert.Contains(net2.Sent, s => s.To == other2 && s.Msg is Leave);
+        Assert.DoesNotContain(net2.Sent, s => s.Msg is KeyMsg { Vk: 0x1B });
+        Assert.True(c2.OnLocalKey(0x1B, 0x01, KeyFlags.Up)); // il rilascio non arriva al PC locale
+    }
+
+    [Fact]
     public void Corners_of_the_monitor_do_not_cross()
     {
         var (c, _, _, _) = Setup();

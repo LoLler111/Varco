@@ -1,0 +1,235 @@
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using Varco.Core;
+using Varco.Core.Clipboard;
+using Varco.Core.Config;
+using Varco.Core.Control;
+using Varco.Core.Input;
+
+namespace Varco.Unix;
+
+/// <summary>
+/// L'agent di Linux e macOS: lo stesso <see cref="VarcoHost"/> di Windows, con l'input e gli appunti del sistema.
+/// Gira con l'utente collegato (non come servizio di sistema), avviato da systemd --user o da launchd (vedi <see cref="Autostart"/>).
+/// </summary>
+internal static class UnixAgent
+{
+    public sealed record Options(string ConfigDir, string Pipe, int? Port, int? DiscoveryPort, bool Console, bool NoInput, bool Verbose);
+
+    public static async Task<int> RunAsync(Options o)
+    {
+        Log.ToConsole = o.Console;
+        Log.Verbose = o.Verbose;
+        Log.Init(Path.Combine(o.ConfigDir, "logs"), "agent.log");
+
+        // Un solo agent per utente: il file resta bloccato finché l'agent gira.
+        Directory.CreateDirectory(o.ConfigDir);
+        FileStream lockFile;
+        try
+        {
+            lockFile = new FileStream(Path.Combine(o.ConfigDir, o.NoInput ? $"agent-{o.Port}.lock" : "agent.lock"),
+                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException)
+        {
+            Log.Warn("Un altro agent Varco è già in esecuzione per questo utente: esco");
+            return 1;
+        }
+        using var _ = lockFile;
+
+        Log.Info($"Agent Varco {VarcoHost.CurrentVersion.ToString(3)} avviato su {Platform.Describe()} " +
+                 $"(utente {Environment.UserName}, config {o.ConfigDir})");
+
+        IInputPlatform platform;
+        IClipboardPlatform? clipboard = null;
+        Func<long> lastInput = () => 0;
+        Action<InputMode, Guid?>? onMode = null;
+        Action<InputCoordinator>? attach = null;
+        IDisposable? toDispose = null;
+        try
+        {
+            if (o.NoInput) platform = new NullInput();
+            else if (OperatingSystem.IsLinux())
+            {
+                Platform.EnsureX11();
+                var x = Linux.X11Input.Open();
+                platform = x;
+                toDispose = x;
+                lastInput = () => x.LastPhysicalInputMs;
+                onMode = x.OnModeChanged;
+                attach = c => x.Coordinator = c;
+                try { clipboard = Linux.X11Clipboard.Open(); }
+                catch (Exception ex) { Log.Error("Appunti X11 non disponibili", ex); }
+            }
+            else if (OperatingSystem.IsMacOS())
+            {
+                var m = Mac.MacInput.Open();
+                platform = m;
+                toDispose = m;
+                lastInput = () => m.LastPhysicalInputMs;
+                onMode = m.OnModeChanged;
+                attach = c => m.Coordinator = c;
+                try { clipboard = new Mac.MacClipboard(); }
+                catch (Exception ex) { Log.Error("Appunti macOS non disponibili", ex); }
+            }
+            else throw new PlatformNotSupportedException("Su Windows si usa Varco.exe");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or PlatformNotSupportedException or DllNotFoundException)
+        {
+            Log.Error($"Mouse e tastiera non disponibili: {ex.Message}");
+            System.Console.Error.WriteLine(ex.Message);
+            return 2;
+        }
+
+        var store = new ConfigStore(o.ConfigDir);
+        await using var host = new VarcoHost(store, platform, o.Port, o.DiscoveryPort, clipboard);
+        attach?.Invoke(host.Coordinator);
+        if (onMode is not null) host.Coordinator.ModeChanged += onMode;
+        host.LastPhysicalInput = lastInput;
+        host.LockWorkstation = Platform.LockScreen;
+        host.Coordinator.AlternateEscapeVk = 0x1B; // Ctrl+Alt+Esc, vedi InputCoordinator.AlternateEscapeVk
+        if (OperatingSystem.IsLinux())
+        {
+            // Su X11 Varco vede i tasti multimediali ma non può fermarli (senza prendere tutta la tastiera): se li mandasse
+            // al PC che suona agirebbero anche qui. Restano su questo PC.
+            host.Coordinator.MediaKeysFollowAudio = () => false;
+        }
+
+        using var control = new ControlServer(host, o.Pipe);
+        control.Start();
+        await host.StartAsync();
+
+        using var watch = new Watcher(host);
+        var exit = new TaskCompletionSource();
+        System.Console.CancelKeyPress += (_, e) => { e.Cancel = true; exit.TrySetResult(); };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => exit.TrySetResult();
+        using var term = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM,
+            ctx => { ctx.Cancel = true; exit.TrySetResult(); });
+
+        await exit.Task;
+        Log.Info("Agent Varco in chiusura");
+        toDispose?.Dispose();
+        (clipboard as IDisposable)?.Dispose();
+        return 0;
+    }
+
+    /// <summary>
+    /// Avvisi e risveglio: una richiesta di collegamento diventa una notifica del desktop (si risponde con varco accept),
+    /// e un salto dell'orologio vuol dire che il PC è stato in standby: si riaprono subito le connessioni.
+    /// </summary>
+    private sealed class Watcher : IDisposable
+    {
+        private readonly VarcoHost _host;
+        private readonly Timer _timer;
+        private Guid? _notified;
+        private DateTime _lastTick = DateTime.UtcNow;
+
+        public Watcher(VarcoHost host)
+        {
+            _host = host;
+            _timer = new Timer(_ => Tick(), null, 1000, 1000);
+        }
+
+        private void Tick()
+        {
+            try
+            {
+                var now = DateTime.UtcNow;
+                if (now - _lastTick > TimeSpan.FromSeconds(10))
+                {
+                    Log.Info($"Orologio avanti di {(now - _lastTick).TotalSeconds:0} s: ripresa dallo standby");
+                    _host.OnResume();
+                }
+                _lastTick = now;
+
+                var pair = _host.GetStatus().IncomingPair;
+                if (pair is null) { _notified = null; return; }
+                if (_notified == pair.RequestId) return;
+                _notified = pair.RequestId;
+                var text = $"{pair.PeerName} vuole collegarsi a questo PC. Codice: {pair.Code}. " +
+                           "Se è uguale a quello sull'altro PC, scrivi «varco accept» in un terminale.";
+                Log.Info(text);
+                Platform.Notify("Varco: richiesta di collegamento", text);
+            }
+            catch (Exception ex) { Log.Error("Controllo periodico", ex); }
+        }
+
+        public void Dispose() => _timer.Dispose();
+    }
+
+    /// <summary>Pipe di controllo per la riga di comando: una riga JSON per richiesta, come la tray di Windows.</summary>
+    private sealed class ControlServer(VarcoHost host, string path) : IDisposable
+    {
+        private readonly CancellationTokenSource _cts = new();
+
+        public void Start()
+        {
+            // Socket rimasto da un agent chiuso male: è nostro (abbiamo il blocco), lo tolgo.
+            if (Path.IsPathRooted(path) && File.Exists(path)) File.Delete(path);
+            _ = Task.Run(Loop);
+        }
+
+        private async Task Loop()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                NamedPipeServerStream pipe;
+                try
+                {
+                    pipe = new NamedPipeServerStream(path, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+                        PipeTransmissionMode.Byte, ControlProtocol.Options);
+                    await pipe.WaitForConnectionAsync(_cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { return; }
+                catch (Exception ex)
+                {
+                    Log.Error("Pipe di controllo", ex);
+                    await Task.Delay(1000).ConfigureAwait(false);
+                    continue;
+                }
+                _ = Task.Run(() => Serve(pipe));
+            }
+        }
+
+        private async Task Serve(NamedPipeServerStream pipe)
+        {
+            await using (pipe)
+            {
+                try
+                {
+                    using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
+                    var line = await reader.ReadLineAsync(_cts.Token).ConfigureAwait(false);
+                    if (line is null) return;
+                    var req = JsonSerializer.Deserialize<ControlRequest>(line, ControlProtocol.Json) ?? new ControlRequest();
+                    var resp = await host.HandleAsync(req).ConfigureAwait(false);
+                    await pipe.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(resp, ControlProtocol.Json) + "\n"), _cts.Token).ConfigureAwait(false);
+                    await pipe.FlushAsync(_cts.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException or OperationCanceledException or JsonException)
+                {
+                    Log.Debug($"Client pipe: {ex.Message}");
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            _cts.Cancel();
+            try { if (Path.IsPathRooted(path)) File.Delete(path); } catch { }
+        }
+    }
+
+    /// <summary>Senza mouse e tastiera: per provare la rete con più agent sullo stesso PC.</summary>
+    private sealed class NullInput : IInputPlatform
+    {
+        public void Post(Action action) => action();
+        public IReadOnlyList<Rect> GetMonitors() => [new Rect(0, 0, 1920, 1080)];
+        public (int X, int Y) GetCursorPos() => (0, 0);
+        public void SetCursorPos(int x, int y) { }
+        public void InjectMoveTo(int x, int y) { }
+        public void InjectButton(Varco.Core.Protocol.MouseButton button, bool down) { }
+        public void InjectWheel(int delta, bool horizontal) { }
+        public void InjectKey(ushort vk, ushort scan, Varco.Core.Protocol.KeyFlags flags) { }
+    }
+}
