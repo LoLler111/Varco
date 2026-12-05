@@ -2,7 +2,8 @@
 # Non serve installare .NET sui PC: il runtime è incluso nel file.
 #   powershell -ExecutionPolicy Bypass -File scripts\publish.ps1
 #   -Version 1.2.3 per una versione diversa da quella in Directory.Build.props (lo usa scripts\release.ps1).
-param([string]$Output = (Join-Path $PSScriptRoot '..\publish'), [string]$Version)
+#   -Unix crea anche varco-linux-x64, varco-linux-arm64, varco-macos-arm64 e varco-macos-x64 (agent e riga di comando).
+param([string]$Output = (Join-Path $PSScriptRoot '..\publish'), [string]$Version, [switch]$Unix)
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
 
@@ -13,6 +14,19 @@ dotnet publish (Join-Path $root 'src\Varco.App\Varco.App.csproj') -c Release -r 
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
     -p:DebugType=None -o $Output -nologo -v q @extra
 if ($LASTEXITCODE -ne 0) { throw 'Publish fallito' }
+
+if ($Unix) {
+    foreach ($rid in 'linux-x64', 'linux-arm64', 'osx-arm64', 'osx-x64') {
+        $tmp = Join-Path $Output "tmp-$rid"
+        dotnet publish (Join-Path $root 'src\Varco.Unix\Varco.Unix.csproj') -c Release -r $rid --self-contained true `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=None -o $tmp -nologo -v q @extra
+        if ($LASTEXITCODE -ne 0) { throw "Publish fallito ($rid)" }
+        Move-Item (Join-Path $tmp 'varco') (Join-Path $Output ('varco-' + $rid.Replace('osx', 'macos')))
+        Remove-Item $tmp -Recurse -Force
+    }
+    Write-Host "Pronti anche gli eseguibili per Linux e macOS (varco-*)."
+}
 
 $exe = Join-Path (Resolve-Path $Output).Path 'Varco.exe'
 Write-Host ("Pronto: {0} ({1:N0} MB)" -f $exe, ((Get-Item $exe).Length / 1MB))

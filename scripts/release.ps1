@@ -30,8 +30,9 @@ try {
 
     Write-Host "== Varco.exe $Version"
     $out = Join-Path $root "artifacts\release\$Version"
-    & (Join-Path $PSScriptRoot 'publish.ps1') -Output $out -Version $Version
+    & (Join-Path $PSScriptRoot 'publish.ps1') -Output $out -Version $Version -Unix
     $exe = Join-Path $out 'Varco.exe'
+    $unix = @(Get-ChildItem $out -Filter 'varco-*' | ForEach-Object FullName)
 
     Write-Host "== Firma"
     $tool = Join-Path $root 'artifacts\tools\release'
@@ -43,7 +44,7 @@ try {
     git tag -a $tag -m "Varco $Version"; Check 'Tag'
     git push origin $branch; Check 'Push del branch'
     git push origin $tag; Check 'Push del tag'
-    $ghArgs = @('release', 'create', $tag, $exe, "$exe.sig", '--title', "Varco $Version")
+    $ghArgs = @('release', 'create', $tag, $exe, "$exe.sig") + $unix + @('--title', "Varco $Version")
     if ($Notes) { $ghArgs += @('--notes', $Notes) } else { $ghArgs += '--generate-notes' }
     gh @ghArgs; Check 'Creazione della release'
     Write-Host "Fatto: i PC con Varco installato si aggiorneranno entro qualche ora (o subito con Avanzate → Controlla ora)."
