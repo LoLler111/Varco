@@ -98,6 +98,12 @@ public sealed class VarcoConfig
     /// <summary>Audio degli altri PC sul PC centrale: impostazione di tutto il gruppo. Vedi <see cref="Audio.AudioRouting"/>.</summary>
     public Audio.AudioRouting AudioRouting { get; set; } = new();
 
+    /// <summary>
+    /// Ultime opzioni applicate a tutto il gruppo con «Applica a tutti i PC» (da questo PC o da un altro); null = mai.
+    /// Si rimandano a ogni nuova connessione, così arrivano anche ai PC che erano spenti. Vedi <see cref="Config.GroupSettings"/>.
+    /// </summary>
+    public GroupSettings? SharedSettings { get; set; }
+
     public Layout Layout { get; set; } = new();
     public List<KnownPeer> KnownPeers { get; set; } = [];
 }

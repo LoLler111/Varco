@@ -160,6 +160,7 @@ public sealed partial class VarcoHost : IAsyncDisposable
                 c.Send(new AudioActive(Volatile.Read(ref _localAudio) == 1));
                 c.Send(new InputActivity(IdleMs()));
                 Audio.OnPeerConnected(c.PeerId);
+                SendGroupSettings(c.PeerId);
             };
             node.PeerDisconnected += (id, _) =>
             {
@@ -173,6 +174,7 @@ public sealed partial class VarcoHost : IAsyncDisposable
             {
                 if (m is InstallUpdate iu) { OnInstallUpdateRequested(id, iu.Version); return; }
                 if (m is GroupKeyChange gk) { OnGroupKeyChange(id, gk); return; }
+                if (m is GroupSettingsMsg gs) { OnGroupSettings(id, gs); return; }
                 if (Audio.OnMessage(id, m)) return;
                 if (m is AudioActive aa) { MediaRouter.SetPlaying(id, aa.Playing, Environment.TickCount64); return; }
                 if (m is LockScreen) { OnRemoteLock(id); return; }
@@ -481,6 +483,9 @@ public sealed partial class VarcoHost : IAsyncDisposable
                 case "setAudio":
                     return SetAudioRouting(req.Id, req.Sources);
 
+                case "applyToGroup":
+                    return ApplyToGroupCommand();
+
                 case "setPaused":
                 {
                     var paused = req.Enabled == true;
@@ -595,6 +600,7 @@ public sealed partial class VarcoHost : IAsyncDisposable
             peers = cfg.KnownPeers.Select(p => new PeerStatus(p.Id, p.Name, PeerState.Disconnected, null, -1, null)).ToList();
         var active = Coordinator.ActivePeer;
         var (incoming, outgoing) = PairingStatus();
+        var (settingsBy, settingsUtc) = GroupSettingsInfo();
         return new StatusDto
         {
             MachineId = cfg.MachineId,
@@ -640,6 +646,8 @@ public sealed partial class VarcoHost : IAsyncDisposable
             GroupLock = cfg.GroupLock,
             MediaKeysFollowAudio = cfg.MediaKeysFollowAudio,
             PointerScaleCompensation = cfg.PointerScaleCompensation,
+            GroupSettingsBy = settingsBy,
+            GroupSettingsUtc = settingsUtc,
             AudioHub = cfg.AudioRouting.Hub,
             AudioSources = cfg.AudioRouting.Sources.ToList(),
             AudioSending = Audio.Sending,

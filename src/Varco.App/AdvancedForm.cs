@@ -21,6 +21,9 @@ internal sealed class AdvancedForm : Form
     private readonly FlowLayoutPanel _audioBody = Ui.Column();
     private string _audioShown = "";
     private StatusDto? _status;
+    /// <summary>Gli interruttori delle opzioni e dove leggerne il valore: cambiano anche quando le applica un altro PC.</summary>
+    private readonly List<(Toggle Toggle, Func<StatusDto, bool> Value)> _options = [];
+    private readonly Label _groupInfo;
 
     public AdvancedForm(StatusDto? status)
     {
@@ -83,6 +86,7 @@ internal sealed class AdvancedForm : Form
         var clip = new Card(W, "Appunti");
         _clipboard.Checked = status?.ShareClipboard ?? true;
         _clipboard.CheckedChanged += async (_, _) => await Send(new ControlRequest { Cmd = "setClipboard", Enabled = _clipboard.Checked });
+        _options.Add((_clipboard, s => s.ShareClipboard));
         clip.Body.Controls.Add(_clipboard);
         clip.Body.Controls.Add(Ui.Label("Copi su un PC e incolli su un altro: testo, testo formattato, immagini e file. " +
             "I file passano solo quando li incolli, con la barra di avanzamento di Windows. " +
@@ -94,6 +98,7 @@ internal sealed class AdvancedForm : Form
         var screens = new Card(W, "Monitor");
         _standby.Checked = status?.MonitorStandby ?? true;
         _standby.CheckedChanged += async (_, _) => await Send(new ControlRequest { Cmd = "setMonitorStandby", Enabled = _standby.Checked });
+        _options.Add((_standby, s => s.MonitorStandby));
         screens.Body.Controls.Add(_standby);
         screens.Body.Controls.Add(Ui.Label("Mentre comandi un altro PC, Windows crede che tu stia usando questo e non ne spegne mai lo schermo. " +
             "Varco mette in standby i monitor dopo il tempo impostato in Windows (Impostazioni › Sistema › Alimentazione) " +
@@ -102,6 +107,7 @@ internal sealed class AdvancedForm : Form
             "lo schermo dei portatili resta acceso.", Ui.Small, Ui.Muted, screens.InnerWidth, Ui.P(0, 8, 0, 0)));
         _audioKeepsOn.Checked = status?.KeepScreenOnWithAudio ?? true;
         _audioKeepsOn.CheckedChanged += async (_, _) => await Send(new ControlRequest { Cmd = "setKeepScreenOnWithAudio", Enabled = _audioKeepsOn.Checked });
+        _options.Add((_audioKeepsOn, s => s.KeepScreenOnWithAudio));
         screens.Body.Controls.Add(_audioKeepsOn);
         screens.Body.Controls.Add(Ui.Label("Utile se le casse sono collegate al monitor e si spengono con lui. " +
             "Sul PC che usi da un altro PC, Windows spegnerebbe lo schermo anche con la musica: Varco lo tiene acceso finché esce del suono. " +
@@ -111,40 +117,42 @@ internal sealed class AdvancedForm : Form
 
         // mouse e tastiera
         var input = new Card(W, "Mouse e tastiera");
-        void InputToggle(string text, string option, bool value, string help, bool first = false)
+        void InputToggle(string text, string option, bool value, Func<StatusDto, bool> read, string help, bool first = false)
         {
             var t = new Toggle(text) { Checked = value, Margin = first ? Padding.Empty : Ui.P(0, 12, 0, 0) };
+            _options.Add((t, read));
             t.CheckedChanged += async (_, _) => await Send(new ControlRequest { Cmd = "setInputOption", Option = option, Enabled = t.Checked });
             input.Body.Controls.Add(t);
             input.Body.Controls.Add(Ui.Label(help, Ui.Small, Ui.Muted, input.InnerWidth, Ui.P(0, 6, 0, 0)));
         }
-        InputToggle("Bloccando questo PC blocca anche gli altri", "groupLock", status?.GroupLock ?? true,
+        InputToggle("Bloccando questo PC blocca anche gli altri", "groupLock", status?.GroupLock ?? true, s => s.GroupLock,
             "Con Win+L o Start › Blocca si bloccano tutti i PC collegati; lo sblocco resta separato. " +
             "Il blocco automatico per inattività non blocca gli altri PC.", first: true);
-        InputToggle("Tasti multimediali al PC che suona", "mediaKeys", status?.MediaKeysFollowAudio ?? true,
+        InputToggle("Tasti multimediali al PC che suona", "mediaKeys", status?.MediaKeysFollowAudio ?? true, s => s.MediaKeysFollowAudio,
             "Volume e play/pausa vanno al PC da cui esce la musica, anche se in quel momento usi un altro PC.");
-        InputToggle("Compensa la scala dello schermo", "pointerScale", status?.PointerScaleCompensation ?? false,
+        InputToggle("Compensa la scala dello schermo", "pointerScale", status?.PointerScaleCompensation ?? false, s => s.PointerScaleCompensation,
             "Quando comandi un altro PC il cursore segue la scala dei monitor (100%, 150%…) invece dei pixel: " +
             "su un monitor 4K non sembra più lento. Serve la stessa versione di Varco sull'altro PC.");
         right.Controls.Add(input);
 
         // bordi
         var edges = new Card(W, "Bordi dello schermo");
-        void EdgeToggle(string text, string option, bool value, bool first = false)
+        void EdgeToggle(string text, string option, bool value, Func<StatusDto, bool> read, bool first = false)
         {
             var t = new Toggle(text) { Checked = value, Margin = first ? Padding.Empty : Ui.P(0, 8, 0, 0) };
+            _options.Add((t, read));
             t.CheckedChanged += async (_, _) => await Send(new ControlRequest { Cmd = "setEdgeOption", Option = option, Enabled = t.Checked });
             edges.Body.Controls.Add(t);
         }
-        EdgeToggle("Negli angoli dello schermo non passare all'altro PC", "corners", status?.EdgeCorners ?? true, first: true);
-        EdgeToggle("Bloc Scorr tiene il cursore su questo PC", "scrollLock", status?.EdgeScrollLock ?? true);
-        EdgeToggle("Non passare mentre un'app è a schermo intero", "fullscreen", status?.EdgeBlockFullscreen ?? true);
-        EdgeToggle("Passa solo dopo una breve sosta sul bordo", "delay", status?.EdgeDelay ?? false);
+        EdgeToggle("Negli angoli dello schermo non passare all'altro PC", "corners", status?.EdgeCorners ?? true, s => s.EdgeCorners, first: true);
+        EdgeToggle("Bloc Scorr tiene il cursore su questo PC", "scrollLock", status?.EdgeScrollLock ?? true, s => s.EdgeScrollLock);
+        EdgeToggle("Non passare mentre un'app è a schermo intero", "fullscreen", status?.EdgeBlockFullscreen ?? true, s => s.EdgeBlockFullscreen);
+        EdgeToggle("Passa solo dopo una breve sosta sul bordo", "delay", status?.EdgeDelay ?? false, s => s.EdgeDelay);
         edges.Body.Controls.Add(Ui.Label("Così la X di una finestra massimizzata o le schede del browser non ti portano sull'altro PC per sbaglio. " +
             "Con Bloc Scorr acceso il cursore resta dove si trova, su qualunque PC. " +
             "Lo schermo intero (giochi, presentazioni) conta solo sul PC con il mouse che stai usando. " +
             "Con la sosta il cursore deve restare contro il bordo per un attimo prima di passare. " +
-            "Ogni PC usa le proprie impostazioni per i propri bordi.", Ui.Small, Ui.Muted, edges.InnerWidth, Ui.P(0, 8, 0, 0)));
+            "Ogni PC usa le proprie impostazioni per i propri bordi (per tutti insieme: «Applica a tutti i PC»).", Ui.Small, Ui.Muted, edges.InnerWidth, Ui.P(0, 8, 0, 0)));
         right.Controls.Add(edges);
 
         // audio fra i PC
@@ -155,6 +163,20 @@ internal sealed class AdvancedForm : Form
             Ui.Small, Ui.Muted, _audio.InnerWidth, Ui.P(0, 8, 0, 0)));
         ShowAudio(status);
         right.Controls.Add(_audio);
+
+        // tutti i PC
+        var group = new Card(W, "Tutti i PC");
+        group.Body.Controls.Add(Ui.Label("Copia su tutti i PC del gruppo le opzioni di questa finestra: appunti, monitor, " +
+            "mouse e tastiera, bordi e aggiornamenti. I PC spenti le ricevono appena si collegano. " +
+            "Dopo, ogni PC può cambiarle di nuovo per conto suo. I PC collegati più avanti tengono le loro. " +
+            "Serve Varco 0.9 sugli altri PC.", Ui.Small, Ui.Muted, group.InnerWidth, Ui.P(0, 0, 0, 10)));
+        var applyAll = new VButton("Applica a tutti i PC");
+        applyAll.Click += async (_, _) => await ApplyToGroup();
+        group.Body.Controls.Add(applyAll);
+        _groupInfo = Ui.Label("", Ui.Small, Ui.Muted, group.InnerWidth, Ui.P(0, 8, 0, 0));
+        group.Body.Controls.Add(_groupInfo);
+        ShowGroupInfo(status);
+        left.Controls.Add(group);
 
         // problemi
         var problems = new Card(W, "Problemi");
@@ -218,6 +240,7 @@ internal sealed class AdvancedForm : Form
                 var s = (await ControlClient.SendAsync(new ControlRequest { Cmd = "status" })).Status;
                 ShowUpdate(s);
                 ShowAudio(s);
+                ShowOptions(s);
             }
             catch { }
         };
@@ -294,6 +317,44 @@ internal sealed class AdvancedForm : Form
         }
         _audioBody.ResumeLayout();
         _audio.PerformLayout();
+    }
+
+    /// <summary>Le opzioni possono cambiare mentre la finestra è aperta, quando un altro PC le applica a tutto il gruppo.</summary>
+    private void ShowOptions(StatusDto? s)
+    {
+        if (IsDisposed || s is null) return;
+        foreach (var (toggle, value) in _options) toggle.Show(value(s));
+        ShowGroupInfo(s);
+    }
+
+    private void ShowGroupInfo(StatusDto? s)
+    {
+        if (s?.GroupSettingsBy is not { } by || s.GroupSettingsUtc is not { } when)
+        {
+            _groupInfo.Text = "";
+            _groupInfo.Visible = false;
+            return;
+        }
+        var who = by == s.MachineName ? "da questo PC" : $"da {by}";
+        _groupInfo.Text = $"Ultima volta {who}, {when.ToLocalTime():d MMMM 'alle' HH:mm}.";
+        _groupInfo.Visible = true;
+    }
+
+    private async Task ApplyToGroup()
+    {
+        var me = _status?.MachineId;
+        var others = _status?.Peers.Where(p => p.Id is Guid id && id != me).ToList() ?? [];
+        if (others.Count == 0)
+        {
+            MessageBox.Show(this, "Non ci sono altri PC nel gruppo: collegane almeno uno.", "Varco", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var offline = others.Where(p => p.State != "Connected").Select(p => p.Name).ToList();
+        var text = $"Le opzioni di questo PC sostituiranno quelle di {(others.Count == 1 ? others[0].Name : $"tutti gli altri {others.Count} PC")}." +
+                   (offline.Count == 0 ? "" : $"\n\n{string.Join(", ", offline)} {(offline.Count == 1 ? "le riceverà appena si collega" : "le riceveranno appena si collegano")}.") +
+                   "\n\nContinuare?";
+        if (MessageBox.Show(this, text, "Varco", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        if (await Send(new ControlRequest { Cmd = "applyToGroup" }) is { Status: { } s }) ShowGroupInfo(s);
     }
 
     private void SendAudio(Guid? hub, IEnumerable<Guid> sources)

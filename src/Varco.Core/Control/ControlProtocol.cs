@@ -30,7 +30,8 @@ public sealed class ControlRequest
     /// checkUpdate | installUpdateNow (anche sugli altri PC collegati) | setAutoUpdate (Enabled) | setClipboard (Enabled) | setMonitorStandby (Enabled) | setKeepScreenOnWithAudio (Enabled) |
     /// setEdgeOption (Option = corners | delay | fullscreen | scrollLock, Enabled) |
     /// setInputOption (Option = groupLock | mediaKeys | pointerScale, Enabled) |
-    /// setAudio (Id = PC centrale, null = spento; Sources = PC che gli mandano l'audio) | exportLogs (risposta in Zip) | setPaused (Enabled = true disattiva la connessione) |
+    /// setAudio (Id = PC centrale, null = spento; Sources = PC che gli mandano l'audio) |
+    /// applyToGroup (le opzioni di Avanzate di questo PC su tutti i PC del gruppo, anche spenti) | exportLogs (risposta in Zip) | setPaused (Enabled = true disattiva la connessione) |
     /// filesOffer (Seq, attesa lunga) | localFiles (Paths: file copiati su questo PC, letti dall'icona) |
     /// dragEvents (Seq, attesa lunga) | dragFiles (Seq, Paths: file trascinati contro il bordo, vuoto = nessuno) |
     /// dragData (Seq, Formats: testo, HTML, immagini trascinati contro il bordo) |
@@ -135,6 +136,9 @@ public sealed class StatusDto
     public bool GroupLock { get; set; } = true;
     public bool MediaKeysFollowAudio { get; set; } = true;
     public bool PointerScaleCompensation { get; set; }
+    /// <summary>Ultimo «Applica a tutti i PC» del gruppo: da quale PC (null = mai) e quando.</summary>
+    public string? GroupSettingsBy { get; set; }
+    public DateTime? GroupSettingsUtc { get; set; }
     /// <summary>Audio fra i PC (impostazione di gruppo): PC centrale (vuoto = spento) e PC che gli mandano l'audio.</summary>
     public Guid AudioHub { get; set; }
     public List<Guid> AudioSources { get; set; } = [];

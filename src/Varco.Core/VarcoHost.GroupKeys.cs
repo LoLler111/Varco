@@ -1,4 +1,4 @@
-using Varco.Core.Config;
+﻿using Varco.Core.Config;
 using Varco.Core.Net;
 using Varco.Core.Protocol;
 
@@ -161,5 +161,7 @@ public sealed partial class VarcoHost
         c.RetiredKeys = [];
         c.RemovedPeers = [];
         c.GroupKeyChangedUtc = default;
+        // Le opzioni applicate al gruppo vecchio non devono finire sui PC di quello nuovo.
+        c.SharedSettings = null;
     }
 }
