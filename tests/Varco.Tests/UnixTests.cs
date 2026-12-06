@@ -163,4 +163,23 @@ public class UnixTests
             await Task.Delay(100);
         }
     }
+
+    [Fact]
+    public void FileCopiatiDaLinuxHannoNomiValidiSuWindows()
+    {
+        Assert.Equal("ora 10_30.txt", Varco.Core.Files.FileOffers.SafeName("ora 10:30.txt"));
+        Assert.Equal("a_b_c_.txt", Varco.Core.Files.FileOffers.SafeName("a\\b?c*.txt"));
+        Assert.Equal("_..", Varco.Core.Files.FileOffers.SafeName(".."));
+        Assert.True(Varco.Core.Files.FileOffer.IsSafeRelativePath(Varco.Core.Files.FileOffers.SafeName("<x>|\"y\"")));
+    }
+
+    [Fact]
+    public void UriDeiFileSiLegganoESiScrivano()
+    {
+        Assert.Equal("/home/a b/c.txt", FileReceiver.PathFromUri("file:///home/a%20b/c.txt\r"));
+        Assert.Null(FileReceiver.PathFromUri("# commento"));
+        Assert.Null(FileReceiver.PathFromUri("https://example.com/x"));
+        Assert.Null(FileReceiver.PathFromUri("file://altro-pc/x"));
+        Assert.Equal("/tmp/ora 10_30 #1.txt", FileReceiver.PathFromUri(FileReceiver.UriFromPath("/tmp/ora 10_30 #1.txt")));
+    }
 }

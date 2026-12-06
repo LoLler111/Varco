@@ -11,6 +11,10 @@ namespace Varco.Unix.Linux;
 ///    poi testo, HTML, RTF e PNG, uno alla volta. I dati grandi arrivano a pezzi (protocollo INCR dell'ICCCM).
 ///  • Scrittura: Varco diventa proprietario della selezione e risponde alle richieste dei programmi finché un altro
 ///    programma non copia qualcosa.
+///  • File: chi copia file nel gestore dei file (Nautilus, Dolphin, Thunar…) mette negli appunti text/uri-list (e GNOME
+///    anche x-special/gnome-copied-files): i percorsi diventano un'offerta per gli altri PC. I file copiati su un altro
+///    PC si offrono qui con gli stessi formati; quando un programma incolla, Varco li scarica nella cache
+///    (<see cref="FileReceiver"/>) e risponde con i percorsi. Il programma aspetta la fine del download.
 ///  • Privacy: i gestori di password (KeePassXC, quelli di KDE) segnano le password copiate con il formato
 ///    x-kde-passwordManagerHint = secret. Quei contenuti restano su questo PC, come su Windows.
 /// </summary>
@@ -29,7 +33,11 @@ internal sealed unsafe class X11Clipboard : IClipboardPlatform, IDisposable
     private readonly long _maxProperty;
 
     private readonly nint _clipboard, _targets, _incr, _prop, _utf8, _string, _text, _textPlain, _textPlainUtf8,
-        _html, _rtf, _png, _passwordHint, _timestamp;
+        _html, _rtf, _png, _passwordHint, _timestamp, _uriList, _gnomeFiles;
+
+    /// <summary>Per i file copiati su un altro PC: chi li scarica, e quale offerta sto servendo.</summary>
+    public FileReceiver? Files { get; set; }
+    private Guid? _servingOffer;
 
     /// <summary>Contenuto da servire quando Varco è proprietario della selezione: formato X11 → byte.</summary>
     private Dictionary<nint, byte[]> _serving = [];
@@ -67,6 +75,8 @@ internal sealed unsafe class X11Clipboard : IClipboardPlatform, IDisposable
         _png = A("image/png");
         _passwordHint = A("x-kde-passwordManagerHint");
         _timestamp = A("TIMESTAMP");
+        _uriList = A("text/uri-list");
+        _gnomeFiles = A("x-special/gnome-copied-files");
         X11.XFixesSelectSelectionInput(_d, _win, _clipboard, X11.XFixesSetSelectionOwnerNotifyMask);
 
         // Oltre questa dimensione una proprietà non sta in una sola richiesta X: allora si resta senza quel formato.
@@ -151,7 +161,7 @@ internal sealed unsafe class X11Clipboard : IClipboardPlatform, IDisposable
                 OnSelectionRequest(e.Long(40), e.Long(48), e.Long(56), e.Long(64), e.Long(72));
                 break;
             case X11.SelectionClear:
-                if (e.Long(40) == _clipboard) _serving = [];
+                if (e.Long(40) == _clipboard) { _serving = []; _servingOffer = null; }
                 break;
         }
     }
@@ -255,6 +265,13 @@ internal sealed unsafe class X11Clipboard : IClipboardPlatform, IDisposable
             _read = null;
             return;
         }
+        // File copiati: i percorsi bastano (i gestori di file offrono anche il testo, che sarebbe solo l'elenco dei nomi).
+        var files = new[] { _uriList, _gnomeFiles }.FirstOrDefault(offered.Contains);
+        if (files != 0)
+        {
+            _pending!.Enqueue(files);
+            return;
+        }
         var text = new[] { _utf8, _textPlainUtf8, _string, _textPlain }.FirstOrDefault(offered.Contains);
         if (text != 0) _pending!.Enqueue(text);
         foreach (var t in new[] { _html, _rtf, _png })
@@ -302,7 +319,14 @@ internal sealed unsafe class X11Clipboard : IClipboardPlatform, IDisposable
         var formats = new List<ClipFormat>();
         foreach (var (target, data) in read)
         {
-            if (target == _html) formats.Add(new ClipFormat(PortableFormats.Html, PortableFormats.ToCfHtml(DecodeHtml(data))));
+            if (target == _uriList || target == _gnomeFiles)
+            {
+                var paths = Encoding.UTF8.GetString(data).TrimEnd('\0').Split('\n')
+                    .Select(FileReceiver.PathFromUri).OfType<string>().ToList();
+                if (paths.Count > 0)
+                    formats.Add(new ClipFormat(ClipboardSync.LocalFilesFormat, Encoding.UTF8.GetBytes(string.Join('\0', paths))));
+            }
+            else if (target == _html) formats.Add(new ClipFormat(PortableFormats.Html, PortableFormats.ToCfHtml(DecodeHtml(data))));
             else if (target == _rtf) formats.Add(new ClipFormat("Rich Text Format", data));
             else if (target == _png)
             {
@@ -355,6 +379,7 @@ internal sealed unsafe class X11Clipboard : IClipboardPlatform, IDisposable
             serving[_png] = png;
 
         if (serving.Count == 0) return;
+        _servingOffer = null;
         _serving = serving;
         _servingSince = X11.CurrentTime;
         X11.XSetSelectionOwner(_d, _clipboard, _win, X11.CurrentTime);
@@ -362,9 +387,45 @@ internal sealed unsafe class X11Clipboard : IClipboardPlatform, IDisposable
         X11.XFlush(_d);
     }
 
+    /// <summary>File copiati su un altro PC: si offrono come se li avesse copiati il gestore dei file.</summary>
+    public void SetFiles(Guid offerId)
+    {
+        _queue.Enqueue(() =>
+        {
+            // Segnaposto: i percorsi veri si conoscono solo dopo il download, alla prima richiesta.
+            _serving = new Dictionary<nint, byte[]> { [_uriList] = [], [_gnomeFiles] = [] };
+            _servingOffer = offerId;
+            _servingSince = X11.CurrentTime;
+            X11.XSetSelectionOwner(_d, _clipboard, _win, X11.CurrentTime);
+            X11.XFlush(_d);
+        });
+        _waker.Wake();
+    }
+
     private void OnSelectionRequest(nint requestor, nint selection, nint target, nint property, nint time)
     {
         if (property == 0) property = target; // client vecchi (ICCCM)
+        if (selection == _clipboard && _servingOffer is { } offerId && (target == _uriList || target == _gnomeFiles)
+            && _serving.TryGetValue(target, out var cached) && cached.Length == 0 && Files is { } files)
+        {
+            // Si risponde quando i file sono sul disco: il programma che incolla aspetta.
+            files.MaterializeAsync(offerId).ContinueWith(t =>
+            {
+                var paths = t.IsCompletedSuccessfully ? t.Result : null;
+                _queue.Enqueue(() =>
+                {
+                    if (paths is { Length: > 0 } && _servingOffer == offerId)
+                    {
+                        var uris = paths.Select(FileReceiver.UriFromPath).ToList();
+                        _serving[_uriList] = Encoding.UTF8.GetBytes(string.Join("\r\n", uris) + "\r\n");
+                        _serving[_gnomeFiles] = Encoding.UTF8.GetBytes("copy\n" + string.Join("\n", uris));
+                    }
+                    Reply(requestor, selection, target, property, time, paths is { Length: > 0 } && WriteTarget(requestor, target, property));
+                });
+                _waker.Wake();
+            }, TaskScheduler.Default);
+            return;
+        }
         var ok = false;
         if (selection == _clipboard && _serving.Count > 0)
         {
@@ -381,20 +442,27 @@ internal sealed unsafe class X11Clipboard : IClipboardPlatform, IDisposable
                 X11.XChangeProperty(_d, requestor, property, X11.XA_INTEGER, 32, X11.PropModeReplace, (byte*)&t, 1);
                 ok = true;
             }
-            else if (_serving.TryGetValue(target, out var data))
-            {
-                if (data.Length > _maxProperty)
-                    Log.Info($"Appunti X11: {X11.AtomName(_d, target)} troppo grande per una sola richiesta ({data.Length} byte)");
-                else
-                {
-                    var type = target == _text ? _utf8 : target;
-                    fixed (byte* p = data)
-                        X11.XChangeProperty(_d, requestor, property, type, 8, X11.PropModeReplace, p, data.Length);
-                    ok = true;
-                }
-            }
+            else ok = WriteTarget(requestor, target, property);
         }
+        Reply(requestor, selection, target, property, time, ok);
+    }
 
+    private bool WriteTarget(nint requestor, nint target, nint property)
+    {
+        if (!_serving.TryGetValue(target, out var data) || data.Length == 0) return false;
+        if (data.Length > _maxProperty)
+        {
+            Log.Info($"Appunti X11: {X11.AtomName(_d, target)} troppo grande per una sola richiesta ({data.Length} byte)");
+            return false;
+        }
+        var type = target == _text ? _utf8 : target;
+        fixed (byte* p = data)
+            X11.XChangeProperty(_d, requestor, property, type, 8, X11.PropModeReplace, p, data.Length);
+        return true;
+    }
+
+    private void Reply(nint requestor, nint selection, nint target, nint property, nint time, bool ok)
+    {
         var reply = new X11.XEvent { Type = X11.SelectionNotify };
         reply.SetInt(16, 1); // send_event
         reply.SetLong(24, _d);

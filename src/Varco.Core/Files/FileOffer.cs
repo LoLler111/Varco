@@ -137,14 +137,14 @@ public sealed class FileOffers(IFileAccess access)
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var raw in paths)
         {
-            var path = raw.TrimEnd('\\');
+            var path = raw.Length > 1 ? raw.TrimEnd('\\', '/') : raw;
             FileSystemInfo info = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
             if (!info.Exists)
             {
                 Log.Info($"Elemento copiato non trovato o non leggibile con i permessi dell'utente: {path}");
                 continue;
             }
-            var name = UniqueName(names, info.Name);
+            var name = UniqueName(names, SafeName(info.Name));
             if (!Add(list, info, name)) return null;
         }
         return list;
@@ -174,10 +174,25 @@ public sealed class FileOffers(IFileAccess access)
             {
                 // Collegamenti a cartelle (junction): si salterebbe in giro per il disco, magari in cerchio.
                 if (c is DirectoryInfo && c.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                if (!Add(list, c, rel + "\\" + c.Name)) return false;
+                // Collegamenti simbolici a cartelle su Linux e macOS: come le junction.
+                if (c is DirectoryInfo && c.LinkTarget is not null) continue;
+                if (!Add(list, c, rel + "\\" + SafeName(c.Name))) return false;
             }
             return true;
         }
+    }
+
+    /// <summary>
+    /// Su Linux e macOS un nome può contenere caratteri che Windows non accetta (":" negli orari, "?" nei titoli): li
+    /// sostituisco con "_", altrimenti l'offerta sarebbe rifiutata da chi la riceve. Su Windows non cambia nulla.
+    /// </summary>
+    internal static string SafeName(string name)
+    {
+        var chars = name.ToCharArray();
+        for (var i = 0; i < chars.Length; i++)
+            if (chars[i] is '\\' or '/' or ':' or '<' or '>' or '"' or '|' or '?' or '*' || char.IsControl(chars[i])) chars[i] = '_';
+        var safe = new string(chars);
+        return safe is "." or ".." || string.IsNullOrWhiteSpace(safe) ? "_" + safe : safe;
     }
 
     private static string UniqueName(HashSet<string> used, string name)

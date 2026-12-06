@@ -92,8 +92,10 @@ internal static class UnixAgent
         }
 
         var store = new ConfigStore(o.ConfigDir);
-        await using var host = new VarcoHost(store, platform, o.Port, o.DiscoveryPort, clipboard, audio: audio);
+        await using var host = new VarcoHost(store, platform, o.Port, o.DiscoveryPort, clipboard,
+            fileAccess: clipboard is null ? null : Varco.Core.Files.DirectFileAccess.Instance, audio: audio);
         attach?.Invoke(host.Coordinator);
+        if (host.Clipboard is { } sync && clipboard is not null) ConnectFiles(host, sync, clipboard);
         if (onMode is not null) host.Coordinator.ModeChanged += onMode;
         host.LastPhysicalInput = lastInput;
         host.LockWorkstation = Platform.LockScreen;
@@ -141,6 +143,35 @@ internal static class UnixAgent
     /// Avvisi e risveglio: una richiesta di collegamento diventa una notifica del desktop (si risponde con varco accept),
     /// e un salto dell'orologio vuol dire che il PC è stato in standby: si riaprono subito le connessioni.
     /// </summary>
+    /// <summary>File copiati su un altro PC: su Linux si scaricano quando un programma incolla, su macOS subito (fino a 1 GB).</summary>
+    private static void ConnectFiles(VarcoHost host, Varco.Core.Clipboard.ClipboardSync sync, IClipboardPlatform clipboard)
+    {
+        const long MacEagerLimit = 1L << 30;
+        var receiver = new FileReceiver(host, FileReceiver.DefaultCacheRoot());
+        if (clipboard is Linux.X11Clipboard x) x.Files = receiver;
+        sync.FilesOffered += (peer, offer) =>
+        {
+            receiver.Offered(peer, offer);
+            if (clipboard is Linux.X11Clipboard xc) xc.SetFiles(offer.Id);
+            else if (clipboard is Mac.MacClipboard mc)
+            {
+                // macOS vuole file già presenti sul disco: senza un'app con il suo ciclo di eventi non si può rispondere
+                // a richiesta come su Linux. Allora li scarico subito, se non sono troppi.
+                if (offer.TotalBytes > MacEagerLimit)
+                {
+                    Log.Info($"File copiati su un altro PC non scaricati: {FileReceiver.Describe(offer)}, oltre 1 GB");
+                    FileReceiver.Notify($"{FileReceiver.Describe(offer)} copiati su un altro PC: troppi da scaricare negli appunti (oltre 1 GB)");
+                    return;
+                }
+                receiver.MaterializeAsync(offer.Id).ContinueWith(t =>
+                {
+                    if (t.IsCompletedSuccessfully && t.Result is { Length: > 0 } paths && receiver.Latest?.Offer.Id == offer.Id)
+                        mc.SetFiles(paths);
+                }, TaskScheduler.Default);
+            }
+        };
+    }
+
     private sealed class Watcher : IDisposable
     {
         private readonly VarcoHost _host;
