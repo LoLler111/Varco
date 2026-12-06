@@ -80,16 +80,31 @@ Linux e Mac, in qualsiasi combinazione. Serve Varco 0.9 sugli altri PC.
 - **Ctrl+Alt+Esc** riporta mouse e tastiera sul Mac o sul PC Linux che stai usando (Ctrl+Alt+F12 su Linux non arriva: X11
   lo usa per cambiare console). Sui PC Windows la via di fuga resta Ctrl+Alt+F12.
 - `varco set OPZIONE on|off` cambia le opzioni di *Avanzate* (`clipboard`, `corners`, `delay`, `fullscreen`, `scrolllock`,
-  `grouplock`, `mediakeys`, `pointerscale`); `varco apply-to-group` le copia su tutti i PC.
+  `grouplock`, `mediakeys`, `pointerscale`, `standby`, `keepscreen`, `autoupdate`); `varco apply-to-group` le copia su tutti i PC.
+- **File:** quelli copiati nel gestore dei file (Nautilus, Dolphin, Thunar, Finder) si incollano sugli altri PC, e viceversa.
+  Su Linux Varco li scarica in `~/.cache/varco/files` quando un programma incolla (con file grandi il programma aspetta la
+  fine del download, con un avviso); su macOS li scarica appena copiati, fino a 1 GB, in `~/Library/Caches/varco/files`.
+  Si tengono le ultime tre copie. I caratteri che Windows non accetta nei nomi (`:` `?` `*` …) diventano `_`.
+- **Audio:** `varco audio CENTRALE PC1 PC2` fa sentire dal PC centrale l'audio degli altri, come su Windows (`varco audio off`
+  lo spegne, `varco status` dice dove va). Su Linux serve PulseAudio o PipeWire con `pactl`: il PC che manda sposta i
+  programmi su un'uscita virtuale "Varco", così le sue casse tacciono, e alla fine rimette tutto com'era. Sul Mac la
+  cattura vuole macOS 14.2 o successivo e chiede il permesso di registrare l'audio; la riproduzione va su tutti.
+- **Monitor in standby e schermo acceso:** come su Windows, con DDC/CI. Su Linux serve il modulo `i2c-dev` e il permesso
+  sui file `/dev/i2c-*` (gruppo `i2c`, o la regola udev del pacchetto `ddcutil`); sul Mac solo con Apple Silicon. Il blocco
+  di gruppo parte anche bloccando il Mac o il PC Linux (su Linux serve `loginctl`, cioè systemd-logind). I tasti
+  multimediali vanno al PC che suona; se il desktop li ha già presi per sé (succede con alcuni ambienti) restano qui.
+- **Aggiornamenti:** l'agent controlla le release come Varco.exe e, se il file è scrivibile, sostituisce sé stesso e
+  riparte (`varco update` subito, `varco update --all` anche sugli altri PC). Su macOS, per non perdere i permessi di
+  *Monitoraggio input* e *Accessibilità*, scarica la versione nuova e avvisa: va installata a mano.
   Poi `address add|remove`, `forget`, `pause`, `resume`, `reconnect`: `varco help` li elenca tutti.
 - Log in `~/.config/varco/logs` su Linux e `~/Library/Application Support/Varco/logs` su macOS (`varco logs` stampa la
   cartella). `varco uninstall` toglie l'avvio automatico.
 - **Linux:** serve una sessione X11 (Xorg). Su Wayland un programma non può leggere e muovere il cursore di tutto il desktop:
   scegli *Xorg* o *GNOME su Xorg* nella schermata di accesso. Servono le librerie `libX11`, `libXi`, `libXtst`, `libXfixes`
-  e `libXrandr`, presenti in ogni desktop X11. Passano testo, HTML, RTF e immagini PNG negli appunti.
+  e `libXrandr`, presenti in ogni desktop X11. Passano testo, HTML, RTF, immagini PNG e file negli appunti.
 - **macOS:** la prima volta il sistema chiede due permessi in *Impostazioni di Sistema → Privacy e sicurezza*:
   *Monitoraggio input* (per leggere mouse e tastiera) e *Accessibilità* (per comandarli). Dopo averli dati, `varco start`.
-  I permessi valgono per quel file: con una versione nuova vanno ridati. Passano testo, HTML, RTF e immagini PNG.
+  I permessi valgono per quel file: con una versione nuova vanno ridati. Passano testo, HTML, RTF, immagini PNG e file.
   Il tasto Windows corrisponde a ⌘ e Alt a ⌥, come quando si collega una tastiera da PC a un Mac. Le scorciatoie si fanno
   con i tasti del sistema che comandi: Ctrl+C su Windows, ⌘C sul Mac (Win+C con una tastiera da PC).
 
@@ -296,8 +311,7 @@ dotnet run --project tools/Varco.IconGen
 - File: si incollano o si trascinano in Esplora risorse e nei programmi che accettano file virtuali. Testo e immagini trascinati passano fino a circa 900 KB compressi (un solo messaggio); le immagini WebP arrivano come file, senza la versione PNG per Word o Paint.
 - Le cadute della diagnostica si contano da quando l'agent è partito: dopo un riavvio o un aggiornamento ripartono da zero.
 - Audio fra i PC: passa tutto ciò che esce dal PC, non le singole app, e il microfono non passa (servirebbe un driver audio virtuale firmato). Un'app che usa le casse in modo esclusivo (alcuni programmi audio professionali) non viene catturata.
-- Linux e macOS: niente copia di file e cartelle, trascinamento fra schermi, audio fra i PC, monitor in standby gestito da
-  Varco né aggiornamenti automatici (si aggiorna sostituendo il file e con `varco start`). Il blocco di gruppo blocca anche
-  il Mac o il PC Linux, ma bloccarli non blocca gli altri. Su Linux i tasti multimediali restano sul PC dove li premi.
-  Niente Wayland. La parte macOS è stata compilata ma non ancora provata su un Mac vero: segnala ciò che non va.
+- Linux e macOS: niente trascinamento di file fra schermi (si usa copia e incolla) e niente Wayland. Sul Mac i file copiati
+  altrove oltre 1 GB non arrivano negli appunti, e il volume di ogni PC si regola sul PC che manda (macOS non ha un mixer
+  per programma). La parte macOS è stata compilata ma non ancora provata su un Mac vero: segnala ciò che non va.
 - Wake-on-LAN.
