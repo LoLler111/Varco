@@ -130,5 +130,6 @@ internal sealed class FileReceiver(VarcoHost host, string cacheRoot)
         return Uri.UnescapeDataString(u.AbsolutePath);
     }
 
-    public static string UriFromPath(string path) => new Uri(path).AbsoluteUri;
+    /// <summary>Da "/home/a b" a "file:///home/a%20b". Fatto a mano: new Uri("/home/…") su Windows non è un percorso assoluto.</summary>
+    public static string UriFromPath(string path) => "file://" + string.Join('/', path.Split('/').Select(Uri.EscapeDataString));
 }
