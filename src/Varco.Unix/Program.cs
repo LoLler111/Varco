@@ -24,6 +24,7 @@ internal static class Program
           set <opzione> on|off  clipboard, corners, delay, fullscreen, scrolllock, grouplock,
                                 mediakeys, pointerscale, standby, keepscreen, autoupdate
           apply-to-group        applica le opzioni di questo PC a tutti i PC del gruppo
+          audio <centrale> <PC> ...   l'audio dei PC indicati si sente dal PC centrale (audio off: spento)
           address add|remove <indirizzo>   indirizzi cercati sempre
           forget <PC>           rimuove un PC spento dal gruppo
           pause | resume        disattiva o riattiva la connessione

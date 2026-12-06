@@ -113,6 +113,23 @@ internal sealed class Cli(string pipe)
                 Console.WriteLine(cmd == "pause" ? "Connessione disattivata." : "Connessione riattivata.");
                 return 0;
 
+            case "audio":
+            {
+                if (args.Count == 1 && args[0] == "off")
+                {
+                    await Send(new ControlRequest { Cmd = "setAudio" });
+                    Console.WriteLine("Audio fra i PC spento.");
+                    return 0;
+                }
+                if (args.Count < 2) throw new CliException("Uso: varco audio <PC centrale> <PC che manda> ...  oppure  varco audio off");
+                var s = await Status();
+                var hub = FindPc(s, args[0]);
+                var sources = args.Skip(1).Select(n => FindPc(s, n)).Where(id => id != hub).Distinct().ToList();
+                await Send(new ControlRequest { Cmd = "setAudio", Id = hub, Sources = sources });
+                Console.WriteLine($"L'audio di {string.Join(", ", args.Skip(1))} si sente da {args[0]}.");
+                return 0;
+            }
+
             case "update":
             {
                 var all = args.Contains("--all");
@@ -218,6 +235,14 @@ internal sealed class Cli(string pipe)
             Console.WriteLine($"\n{req.PeerName} vuole collegarsi, codice {req.Code}: «varco accept» se è uguale a quello sull'altro PC, «varco reject» se no.");
         if (s.OutgoingPair is { State: not ("Done" or "Failed" or "Rejected") } op)
             Console.WriteLine($"\nCollegamento a {op.PeerName} in corso{(op.Code is { } code ? $", codice {code}" : "")}.");
+        if (s.AudioHub != Guid.Empty)
+        {
+            string Name(Guid id) => id == s.MachineId ? s.MachineName
+                : s.Layout.FirstOrDefault(e => e.Id == id)?.Name ?? s.Peers.FirstOrDefault(p => p.Id == id)?.Name ?? id.ToString()[..8];
+            Console.WriteLine($"\nAudio fra i PC: {string.Join(", ", s.AudioSources.Select(Name))} → {Name(s.AudioHub)}" +
+                (s.AudioSending ? " (questo PC sta mandando il suo audio)" : "") +
+                (s.AudioReceiving.Count > 0 ? $" (arriva da {string.Join(", ", s.AudioReceiving.Select(Name))})" : ""));
+        }
         if (s.Update is { } up && up.State is not ("UpToDate" or null))
             Console.WriteLine($"\nAggiornamento: {up.State switch
             {

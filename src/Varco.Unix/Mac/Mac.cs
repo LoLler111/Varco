@@ -145,6 +145,35 @@ internal static unsafe partial class Mac
     [LibraryImport(ObjC, EntryPoint = "objc_msgSend")] public static partial nint Send(nint receiver, nint selector);
     [LibraryImport(ObjC, EntryPoint = "objc_msgSend")] public static partial nint Send(nint receiver, nint selector, nint arg);
     [LibraryImport(ObjC, EntryPoint = "objc_msgSend")] public static partial nint Send(nint receiver, nint selector, nint arg1, nint arg2);
+    [LibraryImport(ObjC, EntryPoint = "objc_msgSend")] public static partial nint Send(nint receiver, nint selector, nint arg1, nint arg2, nint arg3);
+
+    /// <summary>[[Classe alloc] init…] e simili, con il nome della classe.</summary>
+    public static nint Class(string name) => objc_getClass(name);
+    public static nint Sel(string name) => sel_registerName(name);
+
+    /// <summary>Una NSString (autorelease: va usata dentro un autorelease pool).</summary>
+    public static nint NSString(string s)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(s + "\0");
+        fixed (byte* p = bytes) return Send(Class("NSString"), Sel("stringWithUTF8String:"), (nint)p);
+    }
+
+    public static string? FromNSString(nint s) => s == 0 ? null : Marshal.PtrToStringUTF8(Send(s, Sel("UTF8String")));
+    public static nint NSNumber(long v) => Send(Class("NSNumber"), Sel("numberWithLongLong:"), (nint)v);
+
+    public static nint NSArray(params nint[] items)
+    {
+        fixed (nint* p = items) return Send(Class("NSArray"), Sel("arrayWithObjects:count:"), (nint)p, items.Length);
+    }
+
+    public static nint NSDictionary(params (string Key, nint Value)[] entries)
+    {
+        var keys = entries.Select(e => NSString(e.Key)).ToArray();
+        var values = entries.Select(e => e.Value).ToArray();
+        fixed (nint* k = keys)
+        fixed (nint* v = values)
+            return Send(Class("NSDictionary"), Sel("dictionaryWithObjects:forKeys:count:"), (nint)v, (nint)k, entries.Length);
+    }
     [LibraryImport(ObjC, EntryPoint = "objc_msgSend")] public static partial nint Send(nint receiver, nint selector, void* bytes, nuint length);
     [LibraryImport(ObjC, EntryPoint = "objc_msgSend")] public static partial nuint SendUInt(nint receiver, nint selector);
     [LibraryImport(ObjC, EntryPoint = "objc_msgSend")] public static partial nint SendIndex(nint receiver, nint selector, nuint index);

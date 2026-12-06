@@ -44,6 +44,7 @@ internal static class UnixAgent
 
         IInputPlatform platform;
         IClipboardPlatform? clipboard = null;
+        Varco.Core.Audio.IAudioPlatform? audio = null;
         Func<long> lastInput = () => 0;
         Action<InputMode, Guid?>? onMode = null;
         Action<InputCoordinator>? attach = null;
@@ -66,6 +67,7 @@ internal static class UnixAgent
                 attach = c => x.Coordinator = c;
                 try { clipboard = Linux.X11Clipboard.Open(); }
                 catch (Exception ex) { Log.Error("Appunti X11 non disponibili", ex); }
+                audio = new Linux.LinuxAudio(o.ConfigDir);
             }
             else if (OperatingSystem.IsMacOS())
             {
@@ -78,6 +80,7 @@ internal static class UnixAgent
                 attach = c => m.Coordinator = c;
                 try { clipboard = new Mac.MacClipboard(); }
                 catch (Exception ex) { Log.Error("Appunti macOS non disponibili", ex); }
+                audio = new Mac.MacAudio();
             }
             else throw new PlatformNotSupportedException("Su Windows si usa Varco.exe");
         }
@@ -89,7 +92,7 @@ internal static class UnixAgent
         }
 
         var store = new ConfigStore(o.ConfigDir);
-        await using var host = new VarcoHost(store, platform, o.Port, o.DiscoveryPort, clipboard);
+        await using var host = new VarcoHost(store, platform, o.Port, o.DiscoveryPort, clipboard, audio: audio);
         attach?.Invoke(host.Coordinator);
         if (onMode is not null) host.Coordinator.ModeChanged += onMode;
         host.LastPhysicalInput = lastInput;
