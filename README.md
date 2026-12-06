@@ -3,6 +3,8 @@
 # Varco
 
 Un solo mouse e una sola tastiera per 2–4 PC sulla stessa rete locale, via cavo o Wi-Fi: Windows, e anche [Linux (X11) e macOS](#linux-e-macos).
+
+**Sito:** [loller111.github.io/Varco](https://loller111.github.io/Varco/) · [English](https://loller111.github.io/Varco/en/)
 Funziona come Mouse Without Borders, ma con un obiettivo preciso: **quando la connessione cade, si ricollega da sola**.
 Ci riesce dopo uno standby, un cambio di rete, un riavvio o un cavo staccato, senza "Refresh connections".
 

@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Varco · un mouse e una tastiera per tutti i tuoi PC</title>
+  <meta name="description" content="Varco: un solo mouse e una sola tastiera per 2–4 PC sulla stessa rete. Windows, Linux e macOS. Appunti, file e audio condivisi, e quando la connessione cade si ricollega da solo.">
+  <meta property="og:title" content="Varco · un mouse e una tastiera per tutti i tuoi PC">
+  <meta property="og:description" content="Un solo mouse e una sola tastiera per 2–4 PC. Si ricollega da solo dopo standby, cambi di rete e riavvii.">
+  <meta property="og:image" content="varco-256.png">
+  <link rel="alternate" hreflang="it" href="./">
+  <link rel="alternate" hreflang="en" href="en/">
+  <link rel="icon" href="varco.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#contenuto">Vai al contenuto</a>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#"><img src="varco.svg" alt="">Varco</a>
+    <nav aria-label="Sezioni">
+      <a href="#riconnessione">Riconnessione</a>
+      <a href="#funzioni">Funzioni</a>
+      <a href="#come">Come si usa</a>
+      <a href="#sistemi">Scarica</a>
+      <a href="https://github.com/LoLler111/Varco">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Lingua"><span aria-current="true">IT</span><a href="en/" hreflang="en" lang="en">EN</a></div>
+  </div>
+</header>
+
+<main id="contenuto">
+  <section class="hero">
+    <div class="wrap">
+      <div>
+        <span class="eyebrow">Windows · Linux · macOS</span>
+        <h1>Un mouse, una tastiera,<br><em>tutti i tuoi PC.</em></h1>
+        <p class="lead">Porta il cursore oltre il bordo dello schermo e sei sull'altro PC: con la stessa tastiera, gli stessi appunti e anche
+          l'audio. E quando la connessione cade, Varco <strong>si ricollega da solo</strong>.</p>
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/LoLler111/Varco/releases/latest/download/Varco.exe">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+            Scarica per Windows</a>
+          <a class="btn" href="#sistemi">Linux e macOS</a>
+        </div>
+        <p class="note">Gratuito, senza account, senza cloud: i PC si parlano solo nella tua rete locale.</p>
+      </div>
+
+      <svg class="scene" viewBox="0 0 580 300" role="img" aria-labelledby="scena-titolo">
+        <title id="scena-titolo">Tre schermi, Windows, Linux e macOS: il cursore passa dall'uno all'altro; il collegamento cade e torna da solo</title>
+        <line class="link" x1="172" y1="120" x2="214" y2="120"/>
+        <line class="link b" x1="368" y1="120" x2="410" y2="120"/>
+        <g class="badge"><rect x="339" y="68" width="100" height="24" rx="12"/><text x="389" y="84">Ricollegato ✓</text></g>
+        <g>
+          <rect class="screen" x="20" y="60" width="150" height="104" rx="10"/>
+          <rect class="glass" x="28" y="68" width="134" height="88" rx="5"/>
+          <rect class="win" x="38" y="78" width="74" height="50" rx="4"/><rect class="bar" x="38" y="78" width="74" height="7" rx="3"/>
+          <rect class="stand" x="85" y="166" width="20" height="16"/><rect class="stand" x="65" y="182" width="60" height="6" rx="3"/>
+          <text class="label" x="95" y="212">Windows</text>
+        </g>
+        <g>
+          <rect class="screen" x="216" y="60" width="150" height="104" rx="10"/>
+          <rect class="glass" x="224" y="68" width="134" height="88" rx="5"/>
+          <rect class="win" x="262" y="92" width="84" height="54" rx="4"/><rect class="bar" x="262" y="92" width="84" height="7" rx="3"/>
+          <rect class="stand" x="281" y="166" width="20" height="16"/><rect class="stand" x="261" y="182" width="60" height="6" rx="3"/>
+          <text class="label" x="291" y="212">Linux</text>
+        </g>
+        <g>
+          <rect class="screen" x="412" y="60" width="150" height="104" rx="10"/>
+          <rect class="glass" x="420" y="68" width="134" height="88" rx="5"/>
+          <rect class="win" x="432" y="84" width="70" height="46" rx="4"/><rect class="bar" x="432" y="84" width="70" height="7" rx="3"/>
+          <rect class="stand" x="477" y="166" width="20" height="16"/><rect class="stand" x="457" y="182" width="60" height="6" rx="3"/>
+          <text class="label" x="487" y="212">macOS</text>
+        </g>
+        <g class="cursor">
+          <path d="M120 100 L120 131 L128 124 L134 137 L140 134.6 L134 121.6 L144.6 121.6 Z" fill="#534AB7" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
+        </g>
+        <text class="label" x="290" y="262" style="font-weight:500">Un solo mouse, fino a 4 PC, in qualsiasi ordine sulla scrivania</text>
+      </svg>
+    </div>
+  </section>
+
+  <section id="riconnessione" class="alt">
+    <div class="wrap">
+      <div class="head">
+        <h2>Si ricollega da solo. Sempre.</h2>
+        <p>Il problema dei programmi di questo tipo è il momento dopo: il PC esce dallo standby, il Wi-Fi cambia, e il mouse
+          non passa più. Varco è nato per questo: niente «aggiorna connessioni», niente riavvii.</p>
+      </div>
+      <div class="events">
+        <div class="event">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></div>
+          <h3>Dopo lo standby</h3><p>Al risveglio le connessioni vecchie si chiudono e si riaprono subito.</p>
+        </div>
+        <div class="event">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5h.01"/></svg></div>
+          <h3>Cambio di rete</h3><p>Da cavo a Wi-Fi, o un router che non inoltra fra i due: Varco ritrova i PC lo stesso.</p>
+        </div>
+        <div class="event">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg></div>
+          <h3>Riavvii</h3><p>Non importa chi torna online per primo: tutti e due i PC cercano l'altro.</p>
+        </div>
+        <div class="event">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5"/></svg></div>
+          <h3>Cavo staccato</h3><p>I tasti premuti si rilasciano e il cursore torna a casa. Al ritorno si riparte.</p>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="stat"><b>3 s</b><span>per accorgersi che un PC non risponde</span></div>
+        <div class="stat"><b>≤ 5 s</b><span>fra un tentativo e l'altro, per sempre</span></div>
+        <div class="stat"><b>tramite un terzo PC</b><span>se due PC non si vedono proprio</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="funzioni">
+    <div class="wrap">
+      <div class="head">
+        <h2>Tutto quello che ti aspetti, e qualcosa in più</h2>
+        <p>Pensato per chi lavora davvero con più PC sulla stessa scrivania.</p>
+      </div>
+      <div class="grid">
+        <article class="card">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M16 5h2a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/></svg></div>
+          <h3>Appunti condivisi</h3>
+          <p>Copi su un PC e incolli sull'altro: testo, testo formattato, immagini, e anche file e cartelle, senza limiti di dimensione.
+            Le password copiate dai gestori di password restano dove sono.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M9 15h6M12 12l3 3-3 3"/></svg></div>
+          <h3>Trascina da uno schermo all'altro</h3>
+          <p>Prendi file in Esplora risorse e portali oltre il bordo: arrivano sull'altro PC come una copia. Anche testo e immagini da un browser o da Word.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3zM3 19a2 2 0 0 0 2 2h1v-6H3z"/></svg></div>
+          <h3>Audio fra i PC</h3>
+          <p>Un paio di cuffie per tutti: musica, video e chiamate degli altri PC si sentono dal PC centrale, ognuno con il suo volume.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l10 8-10 8z"/><path d="M19 5v14"/></svg></div>
+          <h3>Tasti multimediali al PC che suona</h3>
+          <p>Volume, play/pausa e brano successivo vanno al PC da cui esce la musica, anche se stai scrivendo su un altro.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+          <h3>Blocco di gruppo</h3>
+          <p>Blocchi un PC prima di alzarti, e si bloccano anche gli altri. Lo sblocco resta separato su ognuno.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M14.5 7.5a3 3 0 1 0 2 4.6 2.4 2.4 0 0 1-2-4.6z"/></svg></div>
+          <h3>Monitor in standby</h3>
+          <p>Mentre comandi un altro PC, i monitor di quello che lasci si spengono e si riaccendono quando torni. Non mentre suona un video.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></div>
+          <h3>Bordi che non ti tradiscono</h3>
+          <p>Negli angoli non si passa, così la X di una finestra massimizzata resta raggiungibile. Con un gioco a schermo intero o Bloc Scorr acceso, il cursore resta dov'è.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></div>
+          <h3>Bloc Maiusc sempre giusto</h3>
+          <p>Bloc Maiusc, Bloc Num e Bloc Scorr seguono la tastiera che stai usando: le spie dicono sempre il vero.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></div>
+          <h3>Aggiornamenti automatici</h3>
+          <p>Le nuove versioni, firmate, si installano da sole quando non stai usando un PC da un altro. Oppure tutte insieme, con un clic.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></div>
+          <h3>Impostazioni per tutto il gruppo</h3>
+          <p>Scegli le opzioni su un PC e applicale a tutti, anche a quelli spenti: le ricevono appena si accendono.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></div>
+          <h3>Diagnostica chiara</h3>
+          <p>Per ogni PC: latenza, cavo o Wi-Fi, cadute nelle ultime 24 ore e il perché. I log si esportano in uno zip, senza chiavi.</p>
+        </article>
+        <article class="card">
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="6"/></svg></div>
+          <h3>Ctrl+Alt+Canc dove serve</h3>
+          <p>Mentre comandi un altro PC, Ctrl+Alt+Canc va a lui: schermata di sicurezza, sblocco, Gestione attività. E <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>F12</kbd> ti riporta sempre a casa.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="come" class="alt">
+    <div class="wrap">
+      <div class="head">
+        <h2>Pronto in un minuto</h2>
+        <p>Niente indirizzi IP da scrivere, niente nomi da ricordare.</p>
+      </div>
+      <ol class="steps">
+        <li><h3>Installa</h3><p>Apri <code>Varco.exe</code> e premi <strong>Installa</strong>. Fai lo stesso sull'altro PC.</p></li>
+        <li><h3>Collega</h3><p>I PC si trovano da soli: nella finestra di Varco premi <strong>Collega</strong> accanto all'altro PC.</p></li>
+        <li><h3>Conferma il codice</h3><p>Sull'altro PC compare lo stesso codice: se coincide, premi <strong>Accetta</strong>.</p>
+          <div class="code6" aria-hidden="true"><span>4</span><span>8</span><span>1</span><span>9</span><span>0</span><span>6</span></div></li>
+        <li><h3>Mettili in ordine</h3><p>Trascina gli schermi nella finestra come stanno sulla scrivania. Fatto: da qui in poi si ricollegano da soli.</p></li>
+      </ol>
+      <div class="tips">
+        <span><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>F12</kbd> riporta mouse e tastiera sul tuo PC</span>
+        <span>Tocchi il mouse dell'altro PC? Il controllo passa a lui</span>
+        <span>Il cursore del PC che lasci sparisce finché non torni</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="sicurezza">
+    <div class="wrap split">
+      <div>
+        <div class="head">
+          <h2>Il tuo PC, solo con il tuo consenso</h2>
+          <p>Un programma che muove mouse e tastiera deve essere prima di tutto sicuro. Varco non passa da nessun server: i PC si parlano
+            direttamente nella tua rete.</p>
+        </div>
+        <ul class="checks">
+          <li><div><b>Codice di 6 cifre a ogni collegamento</b><span>Derivato da tutto lo scambio delle chiavi: nessuno può mettersi in mezzo e farlo coincidere.</span></div></li>
+          <li><div><b>Serve sempre «Accetta»</b><span>Nessuno può comandare un PC senza che qualcuno, davanti a quel PC, abbia detto sì.</span></div></li>
+          <li><div><b>Tutto cifrato</b><span>Mouse, tastiera, appunti, file e audio viaggiano cifrati, anche quando passano da un terzo PC.</span></div></li>
+          <li><div><b>Rimuovere un PC vuol dire chiudergli la porta</b><span>Cambia la chiave del gruppo: il PC rimosso non si ricollega più.</span></div></li>
+          <li><div><b>Aggiornamenti firmati</b><span>Una versione nuova si installa solo se la firma corrisponde.</span></div></li>
+        </ul>
+      </div>
+      <div class="panel">
+        <h3>Abbinamento</h3>
+        <p>Su questo PC:</p>
+        <div class="code6" aria-hidden="true"><span>4</span><span>8</span><span>1</span><span>9</span><span>0</span><span>6</span></div>
+        <p style="margin-top:18px">Sull'altro PC compare lo stesso codice con <strong>Accetta</strong> e <strong>Rifiuta</strong>. Se i numeri non coincidono, qualcosa non va: rifiuta.</p>
+        <p>Da quel momento i due PC fanno parte dello stesso gruppo e si riconoscono da soli, per sempre.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="sistemi" class="alt">
+    <div class="wrap">
+      <div class="head center">
+        <h2>Windows, Linux e macOS, insieme</h2>
+        <p>Qualsiasi combinazione: un PC Windows con un portatile Linux, un Mac in mezzo a due PC. Fino a quattro.</p>
+      </div>
+      <div class="platforms">
+        <div class="platform">
+          <header><h3>Windows</h3><span class="tag full">Completo</span></header>
+          <p>Windows 10 e 11. Un solo file, .NET incluso, con finestra, icona nella barra e servizio.</p>
+          <ul><li>Tutte le funzioni</li><li>Setup con un clic, disinstallazione da <em>App installate</em></li></ul>
+          <a class="btn primary" href="https://github.com/LoLler111/Varco/releases/latest/download/Varco.exe">Scarica Varco.exe</a>
+        </div>
+        <div class="platform">
+          <header><h3>Linux</h3><span class="tag new">Nuovo</span></header>
+          <p>Sessioni X11 (Xorg), x64 e arm64. Un agent in background e il comando <code>varco</code> nel terminale.</p>
+          <ul><li>Appunti e file, audio (PulseAudio o PipeWire), standby dei monitor, aggiornamenti</li><li>Wayland non è supportato</li></ul>
+          <a class="btn" href="https://github.com/LoLler111/Varco/releases">varco-linux dalle release</a>
+        </div>
+        <div class="platform">
+          <header><h3>macOS</h3><span class="tag beta">Anteprima</span></header>
+          <p>Apple Silicon e Intel. Lo stesso agent e lo stesso comando <code>varco</code> di Linux.</p>
+          <ul><li>Appunti e file, audio (cattura da macOS 14.2), standby dei monitor su Apple Silicon</li><li>Ancora da provare a fondo: segnala ciò che non va</li></ul>
+          <a class="btn" href="https://github.com/LoLler111/Varco/releases">varco-macos dalle release</a>
+        </div>
+      </div>
+      <p class="note" style="text-align:center">Linux e macOS arrivano con Varco 0.9. Istruzioni complete nel <a href="https://github.com/LoLler111/Varco#linux-e-macos">README</a>.</p>
+    </div>
+  </section>
+
+  <section id="domande">
+    <div class="wrap">
+      <div class="head center"><h2>Domande frequenti</h2></div>
+      <div class="faq">
+        <details><summary>Serve Internet o un account?</summary>
+          <p>No. I PC si trovano e si parlano nella rete locale, via cavo o Wi-Fi. Internet serve solo per controllare se c'è una versione nuova.</p></details>
+        <details><summary>E se i PC sono uno via cavo e uno in Wi-Fi?</summary>
+          <p>Funziona. Se il router non inoltra gli annunci fra le due reti, Varco cerca gli altri PC indirizzo per indirizzo. E se due PC proprio non si vedono, passano da un terzo PC del gruppo.</p></details>
+        <details><summary>Quanto ritardo c'è?</summary>
+          <p>Sulla rete di casa o dell'ufficio il cursore si muove come sul PC locale. L'audio arriva con circa un decimo di secondo di ritardo.</p></details>
+        <details><summary>Il cursore è finito sull'altro PC e non torna. Che faccio?</summary>
+          <p>Premi <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>F12</kbd> su Windows, o <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Esc</kbd> su Linux e macOS: mouse e tastiera tornano sempre sul PC a cui sono collegati.</p></details>
+        <details><summary>Perché su Linux non funziona con Wayland?</summary>
+          <p>Su Wayland un programma non può leggere né muovere il cursore di tutto il desktop. Nella schermata di accesso scegli <em>Xorg</em> o <em>GNOME su Xorg</em>.</p></details>
+        <details><summary>Quanto costa?</summary>
+          <p>Niente. Il codice è su GitHub, e lì si segnalano problemi e idee.</p></details>
+      </div>
+    </div>
+  </section>
+
+  <section class="cta alt">
+    <div class="wrap">
+      <img src="varco.svg" alt="">
+      <h2>Una scrivania, un mouse.</h2>
+      <p class="lead" style="margin-left:auto;margin-right:auto">Installalo su due PC e prova a portare il cursore oltre il bordo.</p>
+      <div class="actions">
+        <a class="btn primary" href="https://github.com/LoLler111/Varco/releases/latest/download/Varco.exe">Scarica per Windows</a>
+        <a class="btn" href="https://github.com/LoLler111/Varco">Codice su GitHub</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Varco · un mouse e una tastiera per tutti i tuoi PC</span>
+    <span><a href="https://github.com/LoLler111/Varco/releases">Release</a> · <a href="https://github.com/LoLler111/Varco/issues">Segnala un problema</a> · <a href="en/" hreflang="en" lang="en">English</a></span>
+  </div>
+</footer>
+</body>
+</html>
