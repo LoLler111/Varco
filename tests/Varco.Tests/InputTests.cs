@@ -470,6 +470,21 @@ public partial class CoordinatorTests
         Assert.Equal([$"move {x + 30},{y + 5}", "btn Left False"], p.Log);
     }
 
+    /// <summary>
+    /// Aspetta un timer dell'InputCoordinator invece di dormire un tempo fisso: sui runner di Windows di GitHub, carichi e
+    /// con i test in parallelo, un timer da 50 ms può scattare con centinaia di ms di ritardo.
+    /// </summary>
+    private static void WaitUntil(Func<bool> condition, int timeoutMs = 5000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            try { if (condition()) return; }
+            catch (InvalidOperationException) { } // lista modificata dal timer mentre la leggo: riprovo
+            Thread.Sleep(10);
+        }
+    }
+
     [Fact]
     public void Held_back_window_move_is_injected_when_the_mouse_stops()
     {
@@ -480,7 +495,7 @@ public partial class CoordinatorTests
         p.Log.Clear();
         c.OnMessage(other, new MouseMove(10, 0), () => []);
         c.OnMessage(other, new MouseMove(10, 0), () => []);
-        Thread.Sleep(400);
+        WaitUntil(() => p.Log.Count > 0);
         Assert.Equal([$"move {x + 20},{y}"], p.Log);
     }
 
@@ -559,7 +574,7 @@ public partial class CoordinatorTests
         Assert.Equal(new MouseButtonMsg(MouseButton.Left, true), tail[1]);
 
         c.OnLocalMouseMove(961, 540);  // l'ultimo movimento prima di fermarsi arriva comunque
-        Thread.Sleep(100);
+        WaitUntil(() => net.Sent.Any(s => s.To == other && s.Msg is MouseMove { Dx: 1, Dy: 0 }));
         Assert.Contains(net.Sent, s => s.To == other && s.Msg is MouseMove { Dx: 1, Dy: 0 });
     }
 
@@ -590,7 +605,7 @@ public partial class CoordinatorTests
 
         c.OnLocalWheel(-120, false);                   // l'ultimo scatto prima di fermarsi arriva comunque
         c.OnLocalWheel(-120, false);
-        Thread.Sleep(150);
+        WaitUntil(() => Wheels()[^1] == new MouseWheel(-240, false));
         Assert.Equal(new MouseWheel(-240, false), Wheels()[^1]);
     }
 
