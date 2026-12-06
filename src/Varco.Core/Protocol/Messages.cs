@@ -32,6 +32,7 @@ public enum MsgType : byte
     AudioRouting = 33,
     AudioFrame = 34,
     InputActivity = 35,
+    GroupSettings = 36,
     PeerList = 40,
     RelayOpen = 41,
     RelayData = 42,
@@ -242,6 +243,21 @@ public sealed record PeerList(PeerRef[] Connected) : Message;
 /// </summary>
 public sealed record InputActivity(uint IdleMs) : Message;
 
+/// <summary>
+/// «Applica a tutti i PC»: le opzioni di <i>Avanzate</i> del PC <paramref name="Author"/>, come bit (<paramref name="Mask"/>
+/// = opzioni presenti, <paramref name="Values"/> = accese; vedi <see cref="Config.GroupSettings"/>), da applicare sui PC
+/// <paramref name="Targets"/> (quelli del gruppo in quel momento). Mandato quando l'utente
+/// lo chiede e poi a ogni nuova connessione, così arriva anche ai PC spenti in quel momento; vince il più recente
+/// (<paramref name="ChangedUtcTicks"/>). Le versioni vecchie lo ignorano.
+/// </summary>
+public sealed record GroupSettingsMsg(Guid Author, long ChangedUtcTicks, uint Mask, uint Values, Guid[] Targets) : Message
+{
+    public bool Equals(GroupSettingsMsg? other) =>
+        other is not null && Author == other.Author && ChangedUtcTicks == other.ChangedUtcTicks && Mask == other.Mask
+        && Values == other.Values && Targets.SequenceEqual(other.Targets);
+    public override int GetHashCode() => HashCode.Combine(Author, ChangedUtcTicks, Mask, Values, Targets.Length);
+}
+
 /// <summary>Un PC del gruppo in <see cref="PeerList"/>: chi riceve l'elenco impara anche i PC che non ha mai visto.</summary>
 public sealed record PeerRef(Guid Id, string Name);
 
@@ -308,6 +324,11 @@ public static class MessageCodec
                 break;
             case AudioFrame f: w.Write((byte)MsgType.AudioFrame); w.Write(f.Seq); w.Write((ushort)f.Data.Length); w.Write(f.Data); break;
             case InputActivity a: w.Write((byte)MsgType.InputActivity); w.Write(a.IdleMs); break;
+            case GroupSettingsMsg g:
+                w.Write((byte)MsgType.GroupSettings); w.Write(g.Author.ToByteArray()); w.Write(g.ChangedUtcTicks);
+                w.Write(g.Mask); w.Write(g.Values); w.Write((ushort)g.Targets.Length);
+                foreach (var id in g.Targets) w.Write(id.ToByteArray());
+                break;
             case PeerList l:
                 w.Write((byte)MsgType.PeerList); w.Write((ushort)l.Connected.Length);
                 foreach (var p in l.Connected) { w.Write(p.Id.ToByteArray()); w.Write(p.Name); }
@@ -354,6 +375,7 @@ public static class MessageCodec
             MsgType.AudioRouting => ReadAudioRouting(r),
             MsgType.AudioFrame => ReadAudioFrame(r),
             MsgType.InputActivity => new InputActivity(r.ReadUInt32()),
+            MsgType.GroupSettings => ReadGroupSettings(r),
             MsgType.PeerList => ReadPeerList(r),
             MsgType.RelayOpen => new RelayOpen(new Guid(r.ReadBytes(16)), new Guid(r.ReadBytes(16)), r.ReadBoolean()),
             MsgType.RelayData => new RelayData(new Guid(r.ReadBytes(16)), ReadBlob(r)),
@@ -369,6 +391,17 @@ public static class MessageCodec
         var removed = new Guid[r.ReadUInt16()];
         for (var i = 0; i < removed.Length; i++) removed[i] = new Guid(r.ReadBytes(16));
         return new GroupKeyChange(key, ticks, removed);
+    }
+
+    private static GroupSettingsMsg ReadGroupSettings(BinaryReader r)
+    {
+        var author = new Guid(r.ReadBytes(16));
+        var ticks = r.ReadInt64();
+        var mask = r.ReadUInt32();
+        var values = r.ReadUInt32();
+        var targets = new Guid[r.ReadUInt16()];
+        for (var i = 0; i < targets.Length; i++) targets[i] = new Guid(r.ReadBytes(16));
+        return new GroupSettingsMsg(author, ticks, mask, values, targets);
     }
 
     private static AudioRoutingMsg ReadAudioRouting(BinaryReader r)

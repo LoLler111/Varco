@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -18,8 +18,12 @@ public sealed class UpdaterOptions
     public TimeSpan FirstCheckDelay { get; init; } = TimeSpan.FromMinutes(2);
     public TimeSpan CheckInterval { get; init; } = TimeSpan.FromHours(6);
     public TimeSpan RetryWhileBusy { get; init; } = TimeSpan.FromMinutes(1);
+    /// <summary>Il file da scaricare dalla release (la firma è "nome.sig"): vedi <see cref="UpdateSignature.AssetNameFor"/>.</summary>
+    public string AssetName { get; init; } = UpdateSignature.ExeAssetName;
     /// <summary>Vero se adesso si può installare (nessun PC sta usando mouse e tastiera).</summary>
     public Func<bool> CanInstallNow { get; init; } = () => true;
+    /// <summary>Cosa dice lo stato mentre l'aggiornamento scaricato aspetta <see cref="CanInstallNow"/>.</summary>
+    public string WaitingMessage { get; init; } = "Installo appena nessun PC sta usando mouse e tastiera.";
     /// <summary>Aggiornamenti automatici attivi (impostazione dell'utente).</summary>
     public Func<bool> Enabled { get; init; } = () => true;
     /// <summary>Avvia l'installazione dell'exe scaricato e verificato. Di default: "exe --install --update".</summary>
@@ -168,7 +172,7 @@ public sealed class Updater : IDisposable
             if (force) Log.Info("Installazione immediata richiesta dall'utente");
             else if (!_o.CanInstallNow())
             {
-                SetStatus("Waiting", message: "Installo appena nessun PC sta usando mouse e tastiera.");
+                SetStatus("Waiting", message: _o.WaitingMessage);
                 return null;
             }
 
@@ -195,10 +199,10 @@ public sealed class Updater : IDisposable
         if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) return null; // ancora nessuna release
         resp.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-        return ParseRelease(doc.RootElement);
+        return ParseRelease(doc.RootElement, _o.AssetName);
     }
 
-    internal static Release? ParseRelease(JsonElement root)
+    internal static Release? ParseRelease(JsonElement root, string assetName = UpdateSignature.ExeAssetName)
     {
         if (root.TryGetProperty("draft", out var d) && d.ValueKind == JsonValueKind.True) return null;
         if (root.TryGetProperty("prerelease", out var p) && p.ValueKind == JsonValueKind.True) return null;
@@ -210,8 +214,8 @@ public sealed class Updater : IDisposable
                 var name = a.TryGetProperty("name", out var n) ? n.GetString() : null;
                 var url = a.TryGetProperty("browser_download_url", out var u) ? u.GetString() : null;
                 if (url is null) continue;
-                if (string.Equals(name, UpdateSignature.ExeAssetName, StringComparison.OrdinalIgnoreCase)) exe = url;
-                else if (string.Equals(name, UpdateSignature.SigAssetName, StringComparison.OrdinalIgnoreCase)) sig = url;
+                if (string.Equals(name, assetName, StringComparison.OrdinalIgnoreCase)) exe = url;
+                else if (string.Equals(name, assetName + ".sig", StringComparison.OrdinalIgnoreCase)) sig = url;
             }
         return exe is null || sig is null ? null : new Release(version, exe, sig);
     }
@@ -223,12 +227,15 @@ public sealed class Updater : IDisposable
         if (!UpdateSignature.Verify(m, _o.PublicKey)) throw new InvalidDataException("Firma dell'aggiornamento non valida: ignorato");
         if (!UpdateSignature.TryParseVersion(m.Version, out var signed) || signed != r.Version)
             throw new InvalidDataException($"La firma è per la versione {m.Version}, la release dice {r.Version.ToString(3)}");
+        CheckAsset(m);
 
         var dir = PrepareDirectory(_o.DownloadDirectory, _o.ProtectDirectory);
-        foreach (var old in Directory.EnumerateFiles(dir, "Varco-*.exe"))
+        foreach (var old in Directory.EnumerateFiles(dir, "Varco-*"))
             try { File.Delete(old); } catch { /* ancora in uso: lo tolgo al prossimo giro */ }
 
-        var exe = Path.Combine(dir, $"Varco-{r.Version.ToString(3)}.exe");
+        var exe = Path.Combine(dir, _o.AssetName == UpdateSignature.ExeAssetName
+            ? $"Varco-{r.Version.ToString(3)}.exe"
+            : $"Varco-{r.Version.ToString(3)}-{_o.AssetName}");
         var tmp = exe + ".part";
         try
         {
@@ -269,6 +276,7 @@ public sealed class Updater : IDisposable
         {
             m ??= UpdateSignature.Deserialize(File.ReadAllText(exe + ".sig")) ?? throw new InvalidDataException("Firma mancante");
             if (!UpdateSignature.Verify(m, _o.PublicKey)) throw new InvalidDataException("Firma non valida");
+            CheckAsset(m);
             var (sha, size) = UpdateSignature.HashFile(exe);
             if (size != m.Size || !string.Equals(sha, m.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Il file scaricato non corrisponde alla firma");
@@ -280,6 +288,14 @@ public sealed class Updater : IDisposable
             try { File.Delete(exe); } catch { }
             throw;
         }
+    }
+
+    /// <summary>La firma deve essere per il file di questa piattaforma (Varco.exe: firma senza nome, come sempre).</summary>
+    private void CheckAsset(UpdateManifest m)
+    {
+        var expected = _o.AssetName == UpdateSignature.ExeAssetName ? null : _o.AssetName;
+        if (!string.Equals(m.Asset, expected, StringComparison.Ordinal))
+            throw new InvalidDataException($"La firma è per {m.Asset ?? UpdateSignature.ExeAssetName}, non per {_o.AssetName}");
     }
 
     /// <summary>Crea la cartella dei download con accesso solo a SYSTEM e Administrators (niente ereditarietà).</summary>

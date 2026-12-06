@@ -30,20 +30,27 @@ try {
 
     Write-Host "== Varco.exe $Version"
     $out = Join-Path $root "artifacts\release\$Version"
-    & (Join-Path $PSScriptRoot 'publish.ps1') -Output $out -Version $Version
+    & (Join-Path $PSScriptRoot 'publish.ps1') -Output $out -Version $Version -Unix
     $exe = Join-Path $out 'Varco.exe'
+    $unix = @(Get-ChildItem $out -Filter 'varco-*' | ForEach-Object FullName)
 
     Write-Host "== Firma"
     $tool = Join-Path $root 'artifacts\tools\release'
     dotnet build (Join-Path $root 'tools\Varco.Release') -c Release -nologo -v q -o $tool; Check 'Build dello strumento di firma'
     dotnet (Join-Path $tool 'Varco.Release.dll') sign $exe $Version $Key; Check 'Firma'
     dotnet (Join-Path $tool 'Varco.Release.dll') verify $exe; Check 'Verifica della firma'
+    $sigs = @()
+    foreach ($f in $unix) {
+        dotnet (Join-Path $tool 'Varco.Release.dll') sign $f $Version $Key; Check "Firma di $f"
+        dotnet (Join-Path $tool 'Varco.Release.dll') verify $f; Check "Verifica della firma di $f"
+        $sigs += "$f.sig"
+    }
 
     Write-Host "== Pubblicazione $tag"
     git tag -a $tag -m "Varco $Version"; Check 'Tag'
     git push origin $branch; Check 'Push del branch'
     git push origin $tag; Check 'Push del tag'
-    $ghArgs = @('release', 'create', $tag, $exe, "$exe.sig", '--title', "Varco $Version")
+    $ghArgs = @('release', 'create', $tag, $exe, "$exe.sig") + $unix + $sigs + @('--title', "Varco $Version")
     if ($Notes) { $ghArgs += @('--notes', $Notes) } else { $ghArgs += '--generate-notes' }
     gh @ghArgs; Check 'Creazione della release'
     Write-Host "Fatto: i PC con Varco installato si aggiorneranno entro qualche ora (o subito con Avanzate → Controlla ora)."

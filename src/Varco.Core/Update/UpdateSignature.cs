@@ -18,16 +18,34 @@ public static class UpdateSignature
     public const string ExeAssetName = "Varco.exe";
     public const string SigAssetName = "Varco.exe.sig";
 
+    /// <summary>
+    /// Il file di questa piattaforma nella release: Varco.exe su Windows, varco-linux-x64, varco-macos-arm64… altrove.
+    /// La firma di ognuno sta in "nome.sig".
+    /// </summary>
+    public static string AssetNameFor(string runtimeIdentifier) =>
+        runtimeIdentifier.StartsWith("win", StringComparison.OrdinalIgnoreCase) ? ExeAssetName
+            : "varco-" + (runtimeIdentifier.StartsWith("osx", StringComparison.OrdinalIgnoreCase) ? "macos" + runtimeIdentifier[3..] : runtimeIdentifier);
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
-    /// <summary>Dati firmati: la versione è dentro la firma, così non si può spacciare un exe vecchio per nuovo.</summary>
+    /// <summary>
+    /// Dati firmati: la versione è dentro la firma, così non si può spacciare un exe vecchio per nuovo. Per i file di
+    /// Linux e macOS c'è anche il nome, così non si può far installare a un Mac il file di Linux (Varco.exe resta senza,
+    /// come nelle versioni precedenti).
+    /// </summary>
     public static byte[] SignedData(UpdateManifest m) =>
-        Encoding.UTF8.GetBytes($"VARCO-UPDATE\n{m.Version}\n{m.Sha256.ToLowerInvariant()}\n{m.Size}\n");
+        Encoding.UTF8.GetBytes($"VARCO-UPDATE\n{m.Version}\n{m.Sha256.ToLowerInvariant()}\n{m.Size}\n" +
+                               (string.IsNullOrEmpty(m.Asset) ? "" : $"{m.Asset}\n"));
 
-    public static UpdateManifest Sign(string exePath, Version version, ECDsa privateKey)
+    /// <param name="asset">Nome del file nella release; null o Varco.exe = nessun nome nella firma.</param>
+    public static UpdateManifest Sign(string exePath, Version version, ECDsa privateKey, string? asset = null)
     {
         var (sha, size) = HashFile(exePath);
-        var m = new UpdateManifest { Version = Normalize(version).ToString(3), Sha256 = sha, Size = size };
+        var m = new UpdateManifest
+        {
+            Version = Normalize(version).ToString(3), Sha256 = sha, Size = size,
+            Asset = asset is null || asset == ExeAssetName ? null : asset,
+        };
         m.Signature = Convert.ToBase64String(privateKey.SignData(SignedData(m), HashAlgorithmName.SHA256));
         return m;
     }
@@ -85,5 +103,8 @@ public sealed class UpdateManifest
     public string Version { get; set; } = "";
     public string Sha256 { get; set; } = "";
     public long Size { get; set; }
+    /// <summary>Nome del file nella release (solo Linux e macOS, vedi <see cref="UpdateSignature.SignedData"/>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Asset { get; set; }
     public string Signature { get; set; } = "";
 }

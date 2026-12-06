@@ -215,6 +215,12 @@ public sealed class InputCoordinator
     /// </summary>
     public Func<bool> PointerScaleCompensation { get; set; } = () => false;
 
+    /// <summary>
+    /// Un secondo tasto che con Ctrl e Alt riporta il controllo qui, oltre a F12. Su Linux il server X tiene per sé
+    /// Ctrl+Alt+F1…F12 (cambia console) e F12 non arriva mai; sui Mac F12 è spesso il tasto del volume. Null = solo F12.
+    /// </summary>
+    public ushort? AlternateEscapeVk { get; set; }
+
     public InputCoordinator(IPeerNetwork net, IInputPlatform platform, LayoutManager layout)
     {
         _net = net;
@@ -417,8 +423,8 @@ public sealed class InputCoordinator
                         }
                         return true;
                     }
-                    // Via di fuga: Ctrl+Alt+F12 riporta sempre il controllo qui.
-                    if (!up && vk == VK_F12 && CtrlKeys.Any(_remoteDownKeys.Contains) && AltKeys.Any(_remoteDownKeys.Contains))
+                    // Via di fuga: Ctrl+Alt+F12 (o il tasto alternativo della piattaforma) riporta sempre il controllo qui.
+                    if (!up && (vk == VK_F12 || vk == AlternateEscapeVk) && CtrlKeys.Any(_remoteDownKeys.Contains) && AltKeys.Any(_remoteDownKeys.Contains))
                     {
                         _net.Send(_peer, new Leave());
                         ReturnLocal(_returnX, _returnY);

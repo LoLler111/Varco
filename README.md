@@ -2,7 +2,9 @@
 
 # Varco
 
-Un solo mouse e una sola tastiera per 2–4 PC Windows sulla stessa rete locale, via cavo o Wi-Fi.
+Un solo mouse e una sola tastiera per 2–4 PC sulla stessa rete locale, via cavo o Wi-Fi: Windows, e anche [Linux (X11) e macOS](#linux-e-macos).
+
+**Sito:** [loller111.github.io/Varco](https://loller111.github.io/Varco/) · [English](https://loller111.github.io/Varco/en/)
 Funziona come Mouse Without Borders, ma con un obiettivo preciso: **quando la connessione cade, si ricollega da sola**.
 Ci riesce dopo uno standby, un cambio di rete, un riavvio o un cavo staccato, senza "Refresh connections".
 
@@ -30,6 +32,7 @@ Ci riesce dopo uno standby, un cambio di rete, un riavvio o un cavo staccato, se
 - **Audio fra i PC** (in *Avanzate*, spento di serie): scegli un PC centrale, quello con le cuffie o le casse, e uno a uno i PC di cui ascoltare l'audio. Ciò che esce da quei PC (musica, video, chiamate) si sente dal PC centrale, con circa un decimo di secondo di ritardo. Nel Mixer volume di Windows del centrale ogni PC ha il suo cursore, *Audio NOME-PC*. Intanto le casse dei PC che mandano l'audio restano mute (tornano come prima quando smettono o quando il centrale si scollega), e i tasti del volume regolano il centrale, mentre play/pausa vanno sempre al PC che suona. Va in una sola direzione: il microfono non passa. Si imposta da qualsiasi PC e vale per tutto il gruppo. Serve Varco 0.8 su tutti i PC.
 - **Scala dello schermo** (in *Avanzate*, spenta di serie): il cursore sul PC comandato usa sempre la velocità e l'accelerazione del PC con il mouse fisico, al pixel. Fra un monitor 1080p e uno 4K lo stesso gesto attraversa però mezza finestra in meno. Con *Compensa la scala dello schermo* il PC comandato moltiplica gli spostamenti per il rapporto fra le scale dei due monitor (100%, 150%…). Vale per i PC che comandi da quello dove la accendi. Serve Varco 0.8 sul PC comandato.
 - **PC che non si vedono:** se due PC non riescono a collegarsi direttamente (il router non passa fra cavo e Wi-Fi, un firewall) ma sono collegati tutti e due a un terzo PC del gruppo, dopo qualche secondo si collegano tramite lui. Mouse, tastiera e appunti passano, cifrati fra i due PC: il terzo vede solo byte cifrati. I file no: copia e incolla di file e trascinamento fra quei due PC non funzionano finché si collegano tramite un altro. Varco continua a cercare il collegamento diretto e appena c'è lo usa. La finestra e la *Diagnostica* dicono *collegato tramite…*. Serve Varco 0.8 su tutti e tre i PC.
+- **Applica a tutti i PC** (in *Avanzate*): copia su tutti i PC del gruppo le opzioni di *Avanzate* del PC dove lo premi: appunti condivisi, monitor in standby, schermo acceso con l'audio, regole dei bordi, blocco di gruppo, tasti multimediali, scala dello schermo e aggiornamenti automatici. I PC spenti le ricevono appena si collegano, anche tramite un altro PC. Dopo, ogni PC può cambiarle di nuovo per conto suo; se due PC le applicano mentre non si vedono, quando si ritrovano vince l'ultimo. I PC collegati più avanti tengono le loro. *Audio fra i PC* vale già per tutto il gruppo e resta fuori. Serve Varco 0.9 su tutti i PC.
 - **Diagnostica** (in *Avanzate*): per ogni PC latenza, cavo o Wi-Fi, indirizzi in uso, cadute nelle ultime 24 ore e motivo dell'ultima. **Esporta log** crea uno zip con i log e la configurazione senza la chiave di gruppo, da allegare a una segnalazione.
 - **Rimuovi** (per un PC spento) cambia la chiave del gruppo: il PC rimosso, se si riaccende, non si ricollega più. Gli altri PC ricevono la chiave nuova, anche quelli spenti in quel momento, appena si riaccendono. Un PC rimosso si ricollega con **Collega**, come la prima volta.
 - **Aggiornamenti automatici:** Varco controlla le [release su GitHub](https://github.com/LoLler111/Varco/releases) qualche minuto dopo l'avvio e poi ogni 6 ore circa. Le nuove versioni si installano da sole, senza conferme, appena nessun PC sta usando mouse e tastiera di un altro. Se non vuoi aspettare, **Aggiorna subito** installa la nuova versione su tutti i PC collegati. Si possono spegnere, o forzare un controllo, in *Avanzate*.
@@ -58,6 +61,54 @@ Chi conosce la chiave di gruppo fa parte del gruppo, quindi «Rimuovi» cambia l
 3. Il PC rimosso non è in nessun elenco: con la chiave vecchia non passa più.
 
 Un PC del gruppo che non si accende per più di un anno va ricollegato con «Collega». Le versioni precedenti alla 0.6 ignorano il messaggio: restano collegate con la chiave vecchia (sono *in attesa*) e ricevono quella nuova appena si aggiornano. Se due PC scollegati fra loro rimuovono ciascuno un PC diverso, quando si ritrovano vince il cambio più recente.
+
+## Linux e macOS
+
+Su Linux e macOS Varco è un programma da terminale, `varco`: un agent che gira in background, con la stessa rete, gli stessi
+abbinamenti e gli stessi appunti di Windows, e una riga di comando al posto della finestra. Si collega con i PC Windows e fra
+Linux e Mac, in qualsiasi combinazione. Serve Varco 0.9 sugli altri PC.
+
+1. Scarica dalle [release](https://github.com/LoLler111/Varco/releases/latest) il file giusto (`varco-linux-x64`,
+   `varco-linux-arm64`, `varco-macos-arm64` per i Mac con Apple Silicon, `varco-macos-x64` per quelli Intel), rinominalo
+   `varco` e mettilo in una cartella del PATH, per esempio `~/.local/bin`. Rendilo eseguibile: `chmod +x ~/.local/bin/varco`.
+   Su macOS, se l'hai scaricato con il browser, togli la quarantena: `xattr -d com.apple.quarantine ~/.local/bin/varco`.
+2. `varco install` lo fa partire a ogni accesso (unità `systemd --user` su Linux, LaunchAgent su macOS) e lo avvia subito.
+3. `varco status` mostra i PC trovati nella rete. `varco pair NOME-PC` (o un indirizzo IP) avvia il collegamento e mostra il
+   codice: sull'altro PC premi **Accetta**. Se la richiesta arriva al Mac o al PC Linux compare una notifica: controlla il
+   codice con `varco status` e rispondi con `varco accept` o `varco reject`.
+4. `varco layout SINISTRA DESTRA ...` mette in ordine i PC da sinistra a destra (il nome `.` è questo PC). Si possono anche
+   trascinare gli schermi nella finestra di Varco su un PC Windows: la disposizione è di tutto il gruppo.
+
+- **Ctrl+Alt+Esc** riporta mouse e tastiera sul Mac o sul PC Linux che stai usando (Ctrl+Alt+F12 su Linux non arriva: X11
+  lo usa per cambiare console). Sui PC Windows la via di fuga resta Ctrl+Alt+F12.
+- `varco set OPZIONE on|off` cambia le opzioni di *Avanzate* (`clipboard`, `corners`, `delay`, `fullscreen`, `scrolllock`,
+  `grouplock`, `mediakeys`, `pointerscale`, `standby`, `keepscreen`, `autoupdate`); `varco apply-to-group` le copia su tutti i PC.
+- **File:** quelli copiati nel gestore dei file (Nautilus, Dolphin, Thunar, Finder) si incollano sugli altri PC, e viceversa.
+  Su Linux Varco li scarica in `~/.cache/varco/files` quando un programma incolla (con file grandi il programma aspetta la
+  fine del download, con un avviso); su macOS li scarica appena copiati, fino a 1 GB, in `~/Library/Caches/varco/files`.
+  Si tengono le ultime tre copie. I caratteri che Windows non accetta nei nomi (`:` `?` `*` …) diventano `_`.
+- **Audio:** `varco audio CENTRALE PC1 PC2` fa sentire dal PC centrale l'audio degli altri, come su Windows (`varco audio off`
+  lo spegne, `varco status` dice dove va). Su Linux serve PulseAudio o PipeWire con `pactl`: il PC che manda sposta i
+  programmi su un'uscita virtuale "Varco", così le sue casse tacciono, e alla fine rimette tutto com'era. Sul Mac la
+  cattura vuole macOS 14.2 o successivo e chiede il permesso di registrare l'audio; la riproduzione va su tutti.
+- **Monitor in standby e schermo acceso:** come su Windows, con DDC/CI. Su Linux serve il modulo `i2c-dev` e il permesso
+  sui file `/dev/i2c-*` (gruppo `i2c`, o la regola udev del pacchetto `ddcutil`); sul Mac solo con Apple Silicon. Il blocco
+  di gruppo parte anche bloccando il Mac o il PC Linux (su Linux serve `loginctl`, cioè systemd-logind). I tasti
+  multimediali vanno al PC che suona; se il desktop li ha già presi per sé (succede con alcuni ambienti) restano qui.
+- **Aggiornamenti:** l'agent controlla le release come Varco.exe e, se il file è scrivibile, sostituisce sé stesso e
+  riparte (`varco update` subito, `varco update --all` anche sugli altri PC). Su macOS, per non perdere i permessi di
+  *Monitoraggio input* e *Accessibilità*, scarica la versione nuova e avvisa: va installata a mano.
+  Poi `address add|remove`, `forget`, `pause`, `resume`, `reconnect`: `varco help` li elenca tutti.
+- Log in `~/.config/varco/logs` su Linux e `~/Library/Application Support/Varco/logs` su macOS (`varco logs` stampa la
+  cartella). `varco uninstall` toglie l'avvio automatico.
+- **Linux:** serve una sessione X11 (Xorg). Su Wayland un programma non può leggere e muovere il cursore di tutto il desktop:
+  scegli *Xorg* o *GNOME su Xorg* nella schermata di accesso. Servono le librerie `libX11`, `libXi`, `libXtst`, `libXfixes`
+  e `libXrandr`, presenti in ogni desktop X11. Passano testo, HTML, RTF, immagini PNG e file negli appunti.
+- **macOS:** la prima volta il sistema chiede due permessi in *Impostazioni di Sistema → Privacy e sicurezza*:
+  *Monitoraggio input* (per leggere mouse e tastiera) e *Accessibilità* (per comandarli). Dopo averli dati, `varco start`.
+  I permessi valgono per quel file: con una versione nuova vanno ridati. Passano testo, HTML, RTF, immagini PNG e file.
+  Il tasto Windows corrisponde a ⌘ e Alt a ⌥, come quando si collega una tastiera da PC a un Mac. Le scorciatoie si fanno
+  con i tasti del sistema che comandi: Ctrl+C su Windows, ⌘C sul Mac (Win+C con una tastiera da PC).
 
 ## Architettura
 
@@ -92,6 +143,7 @@ Varco.exe --uninstall  → disinstallazione
 | `src/Varco.Agent` | Parti Win32: hook, iniezione, cambio di desktop, appunti, notifiche di standby, pipe di controllo. |
 | `src/Varco.Service` | Servizio che tiene l'agent vivo nella sessione della console. |
 | `src/Varco.App` | `Varco.exe`: setup, icona nella tray, finestre (WinForms) e smistamento dei ruoli. |
+| `src/Varco.Unix` | `varco` per Linux e macOS: agent (X11 con XInput2 e XTest; CoreGraphics e NSPasteboard su macOS), riga di comando e avvio automatico. |
 | `tests/Varco.Tests` | Test su crittografia, riconnessione e abbinamento reali su loopback, geometria, layout, coordinatore, appunti condivisi e aggiornamenti firmati. |
 | `tools/Varco.Release` | Chiave, firma e verifica delle release (usato da `scripts/release.ps1`). |
 ### Riconnessione: perché qui non si blocca
@@ -225,13 +277,23 @@ I due agent si trovano da soli e il secondo compare in *PC trovati nella rete*.
 Lanciato a mano come utente normale, l'agent funziona solo sul desktop normale: per la schermata di blocco serve il servizio.
 Log: `%ProgramData%\Varco\logs\` (`agent.log`, `service.log`, `setup.log`).
 
+Su Linux (servono `-p:EnableWindowsTargeting=true` per compilare anche le parti di Windows, e un server X: va bene `Xvfb`):
+
+```bash
+dotnet build Varco.slnx -p:EnableWindowsTargeting=true && dotnet test Varco.slnx --no-build
+dotnet run --project src/Varco.Unix -- agent --console --config ./dev/A
+dotnet run --project src/Varco.Unix -- status --config ./dev/A
+```
+
+`scripts\publish.ps1 -Unix` crea anche gli eseguibili per Linux e macOS (si possono creare da qualsiasi sistema).
+
 ### Pubblicare una nuova versione
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Version 0.4.0 -Notes "Cosa cambia"
 ```
 
-Lo script vuole il working tree pulito, lancia i test, crea `Varco.exe` con quella versione, lo firma con `%USERPROFILE%\.varco\varco-update-key.pem` e crea il tag e la release su GitHub con `Varco.exe` e `Varco.exe.sig`.
+Lo script vuole il working tree pulito, lancia i test, crea `Varco.exe` (e i `varco-*` per Linux e macOS) con quella versione, firma `Varco.exe` con `%USERPROFILE%\.varco\varco-update-key.pem` e crea il tag e la release su GitHub con tutti i file.
 **Conserva una copia della chiave privata in un posto sicuro**: senza quella chiave i PC già installati non accettano più aggiornamenti e andrebbero reinstallati a mano con una versione che contiene una chiave nuova.
 `tools/Varco.Release` crea la chiave (`keygen`), firma (`sign`) e verifica (`verify`).
 GitHub Actions (`.github/workflows/build.yml`) compila e lancia i test a ogni push, ma non firma nulla.
@@ -251,4 +313,7 @@ dotnet run --project tools/Varco.IconGen
 - File: si incollano o si trascinano in Esplora risorse e nei programmi che accettano file virtuali. Testo e immagini trascinati passano fino a circa 900 KB compressi (un solo messaggio); le immagini WebP arrivano come file, senza la versione PNG per Word o Paint.
 - Le cadute della diagnostica si contano da quando l'agent è partito: dopo un riavvio o un aggiornamento ripartono da zero.
 - Audio fra i PC: passa tutto ciò che esce dal PC, non le singole app, e il microfono non passa (servirebbe un driver audio virtuale firmato). Un'app che usa le casse in modo esclusivo (alcuni programmi audio professionali) non viene catturata.
+- Linux e macOS: niente trascinamento di file fra schermi (si usa copia e incolla) e niente Wayland. Sul Mac i file copiati
+  altrove oltre 1 GB non arrivano negli appunti, e il volume di ogni PC si regola sul PC che manda (macOS non ha un mixer
+  per programma). La parte macOS è stata compilata ma non ancora provata su un Mac vero: segnala ciò che non va.
 - Wake-on-LAN.

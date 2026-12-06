@@ -3,7 +3,8 @@ using Varco.Core.Update;
 
 // Strumento per firmare le release di Varco.
 //   keygen <chiave.pem>                    crea la chiave privata e stampa la pubblica da mettere in UpdateSignature.cs
-//   sign <Varco.exe> <versione> <chiave.pem>  scrive Varco.exe.sig accanto all'exe
+//   sign <Varco.exe> <versione> <chiave.pem>  scrive Varco.exe.sig accanto all'exe (anche per varco-linux-x64 ecc.:
+//                                          il nome del file finisce nella firma)
 //   verify <Varco.exe> [Varco.exe.sig]     controlla l'exe con la chiave pubblica inclusa in Varco
 try
 {
@@ -24,7 +25,7 @@ try
             if (!UpdateSignature.TryParseVersion(args[2], out var version)) throw new ArgumentException($"Versione non valida: {args[2]}");
             using var ec = ECDsa.Create();
             ec.ImportFromPem(File.ReadAllText(args[3]));
-            var m = UpdateSignature.Sign(args[1], version, ec);
+            var m = UpdateSignature.Sign(args[1], version, ec, Path.GetFileName(args[1]));
             var sig = args[1] + ".sig";
             File.WriteAllText(sig, UpdateSignature.Serialize(m));
             Console.WriteLine($"Firmato {m.Version}: {sig}");

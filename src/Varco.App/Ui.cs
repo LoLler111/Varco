@@ -1,4 +1,4 @@
-using System.Drawing.Drawing2D;
+﻿using System.Drawing.Drawing2D;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -356,6 +356,14 @@ internal sealed class Toggle : Control
             Invalidate();
             CheckedChanged?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    /// <summary>Mostra un valore cambiato altrove (da un altro PC) senza rimandarlo all'agent come un clic.</summary>
+    public void Show(bool value)
+    {
+        if (_checked == value) return;
+        _checked = value;
+        Invalidate();
     }
 
     protected override void OnClick(EventArgs e) { Focus(); Checked = !Checked; base.OnClick(e); }

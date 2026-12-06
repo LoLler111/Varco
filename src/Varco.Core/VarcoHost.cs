@@ -31,7 +31,10 @@ public sealed partial class VarcoHost : IAsyncDisposable
     /// <summary>Quando è partito questo host: le statistiche di connessione partono da qui.</summary>
     public DateTime StartedUtc { get; } = DateTime.UtcNow;
 
-    public void EnableUpdates()
+    /// <param name="assetName">File della release per questa piattaforma (di default Varco.exe).</param>
+    /// <param name="launch">Installa il file scaricato e verificato (di default l'installer di Windows).</param>
+    /// <param name="autoInstall">Falso = si scarica da solo, ma si installa solo quando lo chiede l'utente (macOS).</param>
+    public void EnableUpdates(string? assetName = null, Action<string>? launch = null, bool autoInstall = true, string? waitingMessage = null)
     {
         var cfg = _store.Current;
         Updater = new Update.Updater(new Update.UpdaterOptions
@@ -39,8 +42,11 @@ public sealed partial class VarcoHost : IAsyncDisposable
             FeedUrl = string.IsNullOrWhiteSpace(cfg.UpdateFeedUrl) ? Update.Updater.GitHubFeed : cfg.UpdateFeedUrl,
             CurrentVersion = CurrentVersion,
             DownloadDirectory = Path.Combine(_store.Directory, "updates"),
-            CanInstallNow = () => Coordinator.Mode == InputMode.Local,
+            AssetName = assetName ?? Update.UpdateSignature.ExeAssetName,
+            CanInstallNow = () => autoInstall && Coordinator.Mode == InputMode.Local,
             Enabled = () => _store.Current.AutoUpdate,
+            Launch = launch ?? Update.Updater.LaunchInstaller,
+            WaitingMessage = waitingMessage ?? "Installo appena nessun PC sta usando mouse e tastiera.",
         });
         Updater.Start();
     }
@@ -160,6 +166,7 @@ public sealed partial class VarcoHost : IAsyncDisposable
                 c.Send(new AudioActive(Volatile.Read(ref _localAudio) == 1));
                 c.Send(new InputActivity(IdleMs()));
                 Audio.OnPeerConnected(c.PeerId);
+                SendGroupSettings(c.PeerId);
             };
             node.PeerDisconnected += (id, _) =>
             {
@@ -173,6 +180,7 @@ public sealed partial class VarcoHost : IAsyncDisposable
             {
                 if (m is InstallUpdate iu) { OnInstallUpdateRequested(id, iu.Version); return; }
                 if (m is GroupKeyChange gk) { OnGroupKeyChange(id, gk); return; }
+                if (m is GroupSettingsMsg gs) { OnGroupSettings(id, gs); return; }
                 if (Audio.OnMessage(id, m)) return;
                 if (m is AudioActive aa) { MediaRouter.SetPlaying(id, aa.Playing, Environment.TickCount64); return; }
                 if (m is LockScreen) { OnRemoteLock(id); return; }
@@ -406,6 +414,12 @@ public sealed partial class VarcoHost : IAsyncDisposable
                     if (Updater is null) return Fail("Gli aggiornamenti funzionano solo con Varco installato.");
                     return InstallUpdateEverywhere();
 
+                case "installUpdateHere":
+                    if (Updater is null) return Fail("Gli aggiornamenti funzionano solo con Varco installato.");
+                    Log.Info("Installazione dell'aggiornamento su questo PC richiesta dall'utente");
+                    Updater.InstallNow();
+                    return new ControlResponse { Status = GetStatus() };
+
                 case "setAutoUpdate":
                     _store.Update(c => c.AutoUpdate = req.Enabled != false, immediate: true);
                     if (req.Enabled != false) Updater?.CheckSoon();
@@ -480,6 +494,9 @@ public sealed partial class VarcoHost : IAsyncDisposable
 
                 case "setAudio":
                     return SetAudioRouting(req.Id, req.Sources);
+
+                case "applyToGroup":
+                    return ApplyToGroupCommand();
 
                 case "setPaused":
                 {
@@ -595,6 +612,7 @@ public sealed partial class VarcoHost : IAsyncDisposable
             peers = cfg.KnownPeers.Select(p => new PeerStatus(p.Id, p.Name, PeerState.Disconnected, null, -1, null)).ToList();
         var active = Coordinator.ActivePeer;
         var (incoming, outgoing) = PairingStatus();
+        var (settingsBy, settingsUtc) = GroupSettingsInfo();
         return new StatusDto
         {
             MachineId = cfg.MachineId,
@@ -640,6 +658,8 @@ public sealed partial class VarcoHost : IAsyncDisposable
             GroupLock = cfg.GroupLock,
             MediaKeysFollowAudio = cfg.MediaKeysFollowAudio,
             PointerScaleCompensation = cfg.PointerScaleCompensation,
+            GroupSettingsBy = settingsBy,
+            GroupSettingsUtc = settingsUtc,
             AudioHub = cfg.AudioRouting.Hub,
             AudioSources = cfg.AudioRouting.Sources.ToList(),
             AudioSending = Audio.Sending,

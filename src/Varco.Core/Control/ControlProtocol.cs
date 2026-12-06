@@ -20,6 +20,17 @@ public static class ControlProtocol
     public const string SasEventName = @"Global\Varco.SAS";
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// La pipe dell'agent di questo PC. Su Linux e macOS è un socket Unix nella cartella della configurazione, accessibile
+    /// solo all'utente: in /tmp, dove .NET metterebbe una pipe con un nome semplice, due utenti si pesterebbero i piedi.
+    /// </summary>
+    public static string DefaultPipeName => OperatingSystem.IsWindows()
+        ? PipeName
+        : Path.Combine(Config.ConfigStore.DefaultDirectory, "control.sock");
+
+    /// <summary>Su Linux e macOS il socket della pipe è solo dell'utente che l'ha creato, e il client lo controlla.</summary>
+    public static PipeOptions Options => PipeOptions.Asynchronous | (OperatingSystem.IsWindows() ? PipeOptions.None : PipeOptions.CurrentUserOnly);
 }
 
 public sealed class ControlRequest
@@ -27,10 +38,11 @@ public sealed class ControlRequest
     /// <summary>
     /// status | pair (Id o Address) | pairAnswer (RequestId, Accept) | pairCancel | forget (Id) | leaveGroup |
     /// setRow (Order) | setLayout (Positions) | addAddress | removeAddress | reconnect | getKey | setKey |
-    /// checkUpdate | installUpdateNow (anche sugli altri PC collegati) | setAutoUpdate (Enabled) | setClipboard (Enabled) | setMonitorStandby (Enabled) | setKeepScreenOnWithAudio (Enabled) |
+    /// checkUpdate | installUpdateNow (anche sugli altri PC collegati) | installUpdateHere | setAutoUpdate (Enabled) | setClipboard (Enabled) | setMonitorStandby (Enabled) | setKeepScreenOnWithAudio (Enabled) |
     /// setEdgeOption (Option = corners | delay | fullscreen | scrollLock, Enabled) |
     /// setInputOption (Option = groupLock | mediaKeys | pointerScale, Enabled) |
-    /// setAudio (Id = PC centrale, null = spento; Sources = PC che gli mandano l'audio) | exportLogs (risposta in Zip) | setPaused (Enabled = true disattiva la connessione) |
+    /// setAudio (Id = PC centrale, null = spento; Sources = PC che gli mandano l'audio) |
+    /// applyToGroup (le opzioni di Avanzate di questo PC su tutti i PC del gruppo, anche spenti) | exportLogs (risposta in Zip) | setPaused (Enabled = true disattiva la connessione) |
     /// filesOffer (Seq, attesa lunga) | localFiles (Paths: file copiati su questo PC, letti dall'icona) |
     /// dragEvents (Seq, attesa lunga) | dragFiles (Seq, Paths: file trascinati contro il bordo, vuoto = nessuno) |
     /// dragData (Seq, Formats: testo, HTML, immagini trascinati contro il bordo) |
@@ -135,6 +147,9 @@ public sealed class StatusDto
     public bool GroupLock { get; set; } = true;
     public bool MediaKeysFollowAudio { get; set; } = true;
     public bool PointerScaleCompensation { get; set; }
+    /// <summary>Ultimo «Applica a tutti i PC» del gruppo: da quale PC (null = mai) e quando.</summary>
+    public string? GroupSettingsBy { get; set; }
+    public DateTime? GroupSettingsUtc { get; set; }
     /// <summary>Audio fra i PC (impostazione di gruppo): PC centrale (vuoto = spento) e PC che gli mandano l'audio.</summary>
     public Guid AudioHub { get; set; }
     public List<Guid> AudioSources { get; set; } = [];
@@ -241,10 +256,10 @@ public sealed class PeerDto
 
 public static class ControlClient
 {
-    public static async Task<ControlResponse> SendAsync(ControlRequest request, int timeoutMs = 1500)
+    public static async Task<ControlResponse> SendAsync(ControlRequest request, int timeoutMs = 1500, string? pipeName = null)
     {
         using var cts = new CancellationTokenSource(timeoutMs);
-        await using var pipe = new NamedPipeClientStream(".", ControlProtocol.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await using var pipe = new NamedPipeClientStream(".", pipeName ?? ControlProtocol.DefaultPipeName, PipeDirection.InOut, ControlProtocol.Options);
         await pipe.ConnectAsync(cts.Token).ConfigureAwait(false);
         var line = JsonSerializer.Serialize(request, ControlProtocol.Json) + "\n";
         await pipe.WriteAsync(Encoding.UTF8.GetBytes(line), cts.Token).ConfigureAwait(false);

@@ -1,6 +1,7 @@
 name: build
 
-# Compila e lancia i test a ogni push e pull request. Le release (firmate) si fanno in locale con scripts/release.ps1:
+# Compila e lancia i test a ogni push e pull request, su Windows e su Linux (dove gira anche l'agent di Linux e macOS).
+# Le release (firmate) si fanno in locale con scripts/release.ps1:
 # la chiave di firma non esce mai dal PC di chi pubblica.
 on:
   push:
@@ -16,4 +17,14 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - run: dotnet build Varco.slnx -c Release
+      - run: dotnet test Varco.slnx -c Release --no-build
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet build Varco.slnx -c Release -p:EnableWindowsTargeting=true
       - run: dotnet test Varco.slnx -c Release --no-build

@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -274,5 +274,85 @@ public class UpdateTests : IDisposable
 
         Assert.Empty(launched);
         Assert.Empty(Directory.Exists(Path.Combine(_dir, "updates")) ? Directory.GetFiles(Path.Combine(_dir, "updates"), "*.exe") : []);
+    }
+
+    [Theory]
+    [InlineData("win-x64", "Varco.exe")]
+    [InlineData("linux-x64", "varco-linux-x64")]
+    [InlineData("linux-arm64", "varco-linux-arm64")]
+    [InlineData("osx-arm64", "varco-macos-arm64")]
+    [InlineData("osx-x64", "varco-macos-x64")]
+    public void Each_platform_has_its_own_release_file(string rid, string asset) =>
+        Assert.Equal(asset, UpdateSignature.AssetNameFor(rid));
+
+    /// <summary>Finto GitHub con i file di Windows e di Linux, ognuno con la sua firma.</summary>
+    private sealed class MultiGitHub(Dictionary<string, byte[]> files) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var name = request.RequestUri!.AbsolutePath.Split('/')[^1];
+            if (name == "latest")
+            {
+                var assets = string.Join(",", files.Keys.Select(k => $$"""{"name":"{{k}}","browser_download_url":"https://fake/dl/{{k}}"}"""));
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($$"""{"tag_name":"v0.3.0","assets":[{{assets}}]}""") });
+            }
+            return Task.FromResult(files.TryGetValue(name, out var data)
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(data) }
+                : new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
+    }
+
+    private Updater UnixUpdater(MultiGitHub gh, List<string> launched) => new(new UpdaterOptions
+    {
+        FeedUrl = "https://fake/repos/x/releases/latest",
+        CurrentVersion = new Version(0, 2, 0),
+        DownloadDirectory = Path.Combine(_dir, "updates-unix"),
+        PublicKey = _pub,
+        Handler = gh,
+        ProtectDirectory = false,
+        AssetName = "varco-linux-x64",
+        Launch = launched.Add,
+    });
+
+    [Fact]
+    public async Task Linux_and_macOS_download_their_own_file_and_check_the_name_in_the_signature()
+    {
+        var win = FakeExe("Varco per Windows");
+        var linux = FakeExe("varco per Linux");
+        var mac = FakeExe("varco per Mac");
+        var files = new Dictionary<string, byte[]>
+        {
+            ["Varco.exe"] = File.ReadAllBytes(win),
+            ["Varco.exe.sig"] = Encoding.UTF8.GetBytes(UpdateSignature.Serialize(UpdateSignature.Sign(win, new Version(0, 3, 0), _key))),
+            ["varco-linux-x64"] = File.ReadAllBytes(linux),
+            ["varco-linux-x64.sig"] = Encoding.UTF8.GetBytes(UpdateSignature.Serialize(UpdateSignature.Sign(linux, new Version(0, 3, 0), _key, "varco-linux-x64"))),
+        };
+        var launched = new List<string>();
+        using (var u = UnixUpdater(new MultiGitHub(files), launched))
+            Assert.Equal(new Version(0, 3, 0), await u.CheckAndInstallAsync());
+        Assert.Equal("varco per Linux", File.ReadAllText(Assert.Single(launched)));
+
+        // Il file del Mac, firmato come file del Mac, messo al posto di quello di Linux: rifiutato.
+        launched.Clear();
+        files["varco-linux-x64"] = File.ReadAllBytes(mac);
+        files["varco-linux-x64.sig"] = Encoding.UTF8.GetBytes(UpdateSignature.Serialize(UpdateSignature.Sign(mac, new Version(0, 3, 0), _key, "varco-macos-arm64")));
+        using (var u = UnixUpdater(new MultiGitHub(files), launched))
+            await Assert.ThrowsAnyAsync<Exception>(() => u.CheckAndInstallAsync());
+
+        // E nemmeno Varco.exe con la sua firma (senza nome).
+        files["varco-linux-x64"] = files["Varco.exe"];
+        files["varco-linux-x64.sig"] = files["Varco.exe.sig"];
+        using (var u = UnixUpdater(new MultiGitHub(files), launched))
+            await Assert.ThrowsAnyAsync<Exception>(() => u.CheckAndInstallAsync());
+        Assert.Empty(launched);
+    }
+
+    [Fact]
+    public void Windows_signature_format_is_unchanged()
+    {
+        var m = UpdateSignature.Sign(FakeExe(), new Version(0, 3, 0), _key, "Varco.exe");
+        Assert.Null(m.Asset);
+        Assert.DoesNotContain("asset", UpdateSignature.Serialize(m), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal($"VARCO-UPDATE\n0.3.0\n{m.Sha256}\n{m.Size}\n", Encoding.UTF8.GetString(UpdateSignature.SignedData(m)));
     }
 }
