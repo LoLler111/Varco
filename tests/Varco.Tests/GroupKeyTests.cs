@@ -100,8 +100,10 @@ public class GroupKeyTests : IAsyncLifetime
         await Eventually(() => sb.Current.GroupKey == sa.Current.GroupKey, what: "B riceve la chiave nuova");
         Assert.DoesNotContain(sb.Current.KnownPeers, p => p.Id == idX);
         await Eventually(() => Connected(a, "PC-B") && Connected(b, "PC-A"), what: "A e B ricollegati con la chiave nuova");
-        // La chiave vecchia vale ancora solo per C.
-        Assert.All(sa.Current.RetiredKeys, k => Assert.Equal([idC], k.Pending));
+        // La chiave vecchia vale ancora solo per C. B esce dall'elenco quando A gestisce la sua connessione nuova, un attimo
+        // dopo che lo stato lo dà già per collegato: si aspetta, come per il resto.
+        await Eventually(() => sa.Current.RetiredKeys.Count > 0 && sa.Current.RetiredKeys.All(k => k.Pending.SequenceEqual([idC])),
+            what: "chiave vecchia valida solo per C");
 
         // C si riaccende con la chiave vecchia: si collega lo stesso, riceve la nuova e da lì è un PC come gli altri.
         var (c2, sc2, _) = await NewHost("PC-C", dirC);
