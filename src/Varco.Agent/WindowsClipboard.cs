@@ -51,6 +51,9 @@ internal sealed class WindowsClipboard : IClipboardPlatform, IDisposable
 
     public event Action<ClipContent>? LocalChanged;
 
+    private Func<bool> _shouldRead = () => true;
+    public Func<bool> ShouldRead { set => _shouldRead = value; }
+
     public WindowsClipboard()
     {
         _wndProc = WindowProc;
@@ -137,6 +140,8 @@ internal sealed class WindowsClipboard : IClipboardPlatform, IDisposable
                 case WM_TIMER when wParam == TimerId:
                     KillTimer(hwnd, TimerId);
                     if (GetClipboardOwner() == _hwnd) return IntPtr.Zero;
+                    // Nessuno a cui mandarli (connessione disattivata, nessun PC collegato): non si legge niente.
+                    if (!_shouldRead()) return IntPtr.Zero;
                     OnClipboardSettled();
                     return IntPtr.Zero;
 

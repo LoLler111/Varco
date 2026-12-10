@@ -22,6 +22,12 @@ public interface IClipboardPlatform
     /// <summary>L'utente (o un programma) ha copiato qualcosa. Non scatta per i contenuti scritti con <see cref="SetContent"/>.</summary>
     event Action<ClipContent>? LocalChanged;
     void SetContent(ClipContent content);
+
+    /// <summary>
+    /// Vero se adesso serve leggere gli appunti copiati qui. Falso (connessione disattivata, nessun PC collegato che li
+    /// riceve, appunti condivisi spenti) = la piattaforma non li legge affatto: un'immagine copiata vale decine di MB.
+    /// </summary>
+    Func<bool> ShouldRead { set { } }
 }
 
 /// <summary>
@@ -72,6 +78,20 @@ public sealed class ClipboardSync
         _enabled = enabled;
         _canSend = canSend;
         _platform.LocalChanged += c => _ = Task.Run(() => OnLocalChanged(c));
+        _platform.ShouldRead = () => HasReceivers;
+    }
+
+    /// <summary>
+    /// Appunti condivisi attivi e almeno un PC collegato che li riceve. Altrimenti leggerli, serializzarli e calcolarne
+    /// l'impronta è solo memoria sprecata: con un'immagine copiata, centinaia di MB che il GC restituisce tardi.
+    /// </summary>
+    public bool HasReceivers
+    {
+        get
+        {
+            if (!_enabled()) return false;
+            lock (_gate) return _caps.Any(kv => kv.Value.HasFlag(PeerCaps.Clipboard) && _net.IsConnected(kv.Key));
+        }
     }
 
     private PeerCaps MyCaps => !_enabled() ? PeerCaps.None
@@ -138,6 +158,7 @@ public sealed class ClipboardSync
 
     private void OnLocalChanged(ClipContent content)
     {
+        var size = content.TotalBytes;
         try
         {
             if (!_enabled() || content.Formats.Count == 0) return;
@@ -146,6 +167,13 @@ public sealed class ClipboardSync
             {
                 if (copiedFiles) Log.Info("File copiati non condivisi: questo PC ne sta comandando un altro");
                 else Log.Debug("Appunti cambiati mentre questo PC ne comanda un altro: non li condivido");
+                return;
+            }
+            if (!HasReceivers)
+            {
+                // Niente da preparare: le cartelle copiate non si scorrono e le immagini non si serializzano.
+                if (copiedFiles) Log.Info("File copiati non condivisi: nessun PC collegato con gli appunti condivisi attivi");
+                else Log.Debug("Appunti cambiati senza PC collegati che li ricevono: non li preparo");
                 return;
             }
             if (content.TotalBytes > MaxRawBytes)
@@ -191,6 +219,10 @@ public sealed class ClipboardSync
         catch (Exception ex)
         {
             Log.Error("Invio degli appunti", ex);
+        }
+        finally
+        {
+            MemoryTrim.After(size);
         }
     }
 
@@ -278,9 +310,11 @@ public sealed class ClipboardSync
 
     private void Apply(Guid from, byte[] wire)
     {
+        long size = wire.Length;
         try
         {
             var raw = Decompress(wire);
+            size += raw.Length;
             var content = Deserialize(raw);
             if (content.Formats.Count == 0) return;
             var hash = SHA256.HashData(raw);
@@ -305,13 +339,26 @@ public sealed class ClipboardSync
         {
             Log.Error("Appunti ricevuti non validi", ex);
         }
+        finally
+        {
+            MemoryTrim.After(size);
+        }
     }
 
     // ───────────────────────────── formato ─────────────────────────────
 
     internal static byte[] Serialize(ClipContent content)
     {
-        using var ms = new MemoryStream();
+        // Dimensione esatta in anticipo: con un'immagine grande un MemoryStream che raddoppia lascerebbe dietro di sé
+        // diverse copie intermedie da decine di MB, più quella finale di ToArray.
+        long size = 1 + 4;
+        foreach (var f in content.Formats)
+        {
+            var name = Encoding.UTF8.GetByteCount(f.Name);
+            size += SevenBitLength(name) + name + 4 + f.Data.Length;
+        }
+        var buffer = new byte[size];
+        using var ms = new MemoryStream(buffer);
         using var w = new BinaryWriter(ms, Encoding.UTF8);
         w.Write(PayloadVersion);
         w.Write(content.Formats.Count);
@@ -322,7 +369,16 @@ public sealed class ClipboardSync
             w.Write(f.Data);
         }
         w.Flush();
-        return ms.ToArray();
+        if (ms.Position != buffer.Length) throw new InvalidOperationException("Dimensione degli appunti serializzati sbagliata");
+        return buffer;
+    }
+
+    /// <summary>Byte del prefisso di lunghezza che <see cref="BinaryWriter.Write(string)"/> mette davanti a una stringa.</summary>
+    private static int SevenBitLength(int value)
+    {
+        var n = 1;
+        for (var v = (uint)value; v >= 0x80; v >>= 7) n++;
+        return n;
     }
 
     internal static ClipContent Deserialize(byte[] raw)

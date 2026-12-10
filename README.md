@@ -175,6 +175,7 @@ Varco.exe --uninstall  → disinstallazione
 - **Compatibilità:** ogni PC annuncia le proprie funzioni con un messaggio `Capabilities` appena connesso. Le versioni fino alla 0.4.0 non lo mandano, e quindi non ricevono appunti. Ignorano comunque i messaggi che non conoscono.
 - **Niente rimbalzi:** le scritture fatte da Varco non vengono rimandate indietro. Un'impronta SHA-256 evita di rispedire un contenuto appena ricevuto.
 - **Chi invia:** non manda gli appunti un PC che sta comandando un altro. In quel momento le copie locali arrivano da programmi, non dall'utente.
+- **Memoria:** gli appunti si leggono solo se c'è almeno un PC collegato che li riceve. Con la connessione disattivata o senza PC collegati una copia non costa nulla: prima un'immagine copiata (uno screenshot in 4K sono 33 MB, e diventavano più di 100 fra lettura e preparazione) restava nella memoria dell'agent anche per ore, perché il GC di .NET libera i blocchi grandi solo quando il processo torna ad allocare. Dopo appunti grandi (oltre 8 MB, inviati o ricevuti) l'agent fa una raccolta completa e restituisce la memoria al sistema.
 - **Privacy:** si rispettano i formati `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore` e `CanUploadToCloudClipboard = 0`, usati dai gestori di password.
 
 ### File

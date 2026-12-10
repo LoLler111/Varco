@@ -14,6 +14,7 @@ public class ClipboardTests
         public readonly List<ClipContent> Written = [];
         public void SetContent(ClipContent content) { lock (Written) Written.Add(content); }
         public void Copy(ClipContent c) => LocalChanged?.Invoke(c);
+        public Func<bool> ShouldRead { get; set; } = () => true;
     }
 
     /// <summary>Rete in memoria: i messaggi passano davvero da codifica e decodifica.</summary>
@@ -176,6 +177,62 @@ public class ClipboardTests
         p[1].Sync.AnnounceCaps();
         p[0].Clip.Copy(Text("di nuovo"));
         Assert.Equal("di nuovo", TextOf(await p[1].Next.Task.WaitAsync(TimeSpan.FromSeconds(5))));
+    }
+
+    [Fact]
+    public void Clipboard_is_not_read_without_pcs_that_receive_it()
+    {
+        // Da solo (connessione disattivata o nessun PC collegato): gli appunti copiati qui non si leggono nemmeno.
+        var (_, alone) = Setup(1);
+        Assert.False(alone[0].Clip.ShouldRead());
+
+        var (_, p) = Setup();
+        Assert.True(p[0].Clip.ShouldRead());
+        p[0].Enabled = false;
+        Assert.False(p[0].Clip.ShouldRead());
+        p[0].Enabled = true;
+
+        // L'altro PC spegne gli appunti condivisi: non c'è più nessuno a cui mandarli.
+        p[1].Enabled = false;
+        p[1].Sync.AnnounceCaps();
+        Assert.False(p[0].Clip.ShouldRead());
+    }
+
+    [Fact]
+    public async Task Copy_without_receivers_is_dropped_and_a_later_identical_copy_is_sent()
+    {
+        var (mesh, p) = Setup();
+        var late = new Peer();
+        late.Sync = new ClipboardSync(new Mesh.Net(mesh, late.Id), late.Clip, () => true, () => true);
+        late.Sync.Applied += (_, c) => late.Next.TrySetResult(c);
+
+        // p[1] non riceve più: la copia di p[0] non va da nessuna parte.
+        p[1].Enabled = false;
+        p[1].Sync.AnnounceCaps();
+        p[0].Clip.Copy(Text("prima"));
+        await Task.Delay(300);
+        lock (mesh.Traffic) Assert.DoesNotContain(mesh.Traffic, t => t.Msg is ClipChunk);
+
+        // Arriva un PC nuovo: la stessa copia ripetuta passa (non era stata registrata come già mandata).
+        mesh.Nodes[late.Id] = late.Sync;
+        late.Sync.OnPeerConnected(p[0].Id);
+        p[0].Clip.Copy(Text("prima"));
+        Assert.Equal("prima", TextOf(await late.Next.Task.WaitAsync(TimeSpan.FromSeconds(5))));
+    }
+
+    [Fact]
+    public void Serialize_has_the_exact_size_with_long_and_unicode_names()
+    {
+        var content = new ClipContent([
+            new ClipFormat(new string('n', 200), [1, 2, 3]),
+            new ClipFormat("Formato è ✓ " + new string('x', 20_000), []),
+            new ClipFormat("CF_DIB", new byte[300_000]),
+        ]);
+        var raw = ClipboardSync.Serialize(content);
+        var back = ClipboardSync.Deserialize(raw);
+        Assert.Equal(content.Formats.Select(f => f.Name), back.Formats.Select(f => f.Name));
+        Assert.Equal(content.Formats.Select(f => f.Data.Length), back.Formats.Select(f => f.Data.Length));
+        Assert.Equal(new byte[] { 1, 2, 3 }, back.Formats[0].Data);
     }
 
     [Fact]
