@@ -1,0 +1,64 @@
+name: release
+
+# Pubblica una nuova versione firmata, come scripts/release.ps1 sul PC (che resta valido).
+# Si avvia a mano: Actions → release → Run workflow, con la versione (1.2.3) e, se vuoi, le note.
+#
+# La chiave di firma è il secret VARCO_UPDATE_KEY dell'environment "release", non del repository. L'environment va
+# configurato in Settings → Environments → release con:
+#   - Required reviewers: il proprietario del repository (e nessuna spunta su "Prevent self-review" se è l'unico);
+#   - Deployment branches: solo master.
+# Così il job, e con lui la chiave, parte solo da master e solo dopo l'approvazione del proprietario dalla pagina
+# dell'esecuzione. Senza l'approvazione nessun workflow, nemmeno uno scritto da chi riuscisse a fare push, vede la chiave.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versione da pubblicare (es. 0.9.0)'
+        required: true
+        type: string
+      notes:
+        description: 'Note di rilascio (vuoto = generate da GitHub)'
+        required: false
+        type: string
+
+permissions:
+  contents: write # tag e release
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Pubblica
+        shell: pwsh
+        # Versione e note passano da variabili d'ambiente, mai scritte dentro lo script: un testo con virgolette o
+        # comandi non può diventare codice.
+        env:
+          VERSION: ${{ inputs.version }}
+          NOTES: ${{ inputs.notes }}
+          VARCO_UPDATE_KEY: ${{ secrets.VARCO_UPDATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw "Versione non valida: $env:VERSION (formato 1.2.3)" }
+          if (-not $env:VARCO_UPDATE_KEY) { throw 'Manca il secret VARCO_UPDATE_KEY nell''environment release' }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          $key = Join-Path $env:RUNNER_TEMP 'varco-update-key.pem'
+          Set-Content -Path $key -Value $env:VARCO_UPDATE_KEY -NoNewline
+          try {
+            & ./scripts/release.ps1 -Version $env:VERSION -Notes $env:NOTES -Key $key
+            if (-not $?) { throw 'release.ps1 non riuscito' }
+          }
+          finally {
+            Remove-Item $key -Force -ErrorAction SilentlyContinue
+          }

@@ -1,8 +1,8 @@
 name: build
 
 # Compila e lancia i test a ogni push e pull request, su Windows e su Linux (dove gira anche l'agent di Linux e macOS).
-# Le release (firmate) si fanno in locale con scripts/release.ps1:
-# la chiave di firma non esce mai dal PC di chi pubblica.
+# Qui non si firma nulla: le release firmate si fanno con release.yml (approvazione del proprietario) o in locale
+# con scripts/release.ps1.
 on:
   push:
     branches: [master]
