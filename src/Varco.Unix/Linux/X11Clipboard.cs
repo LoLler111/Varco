@@ -22,6 +22,9 @@ internal sealed unsafe class X11Clipboard : IClipboardPlatform, IDisposable
 {
     public event Action<ClipContent>? LocalChanged;
 
+    private Func<bool> _shouldRead = () => true;
+    public Func<bool> ShouldRead { set => _shouldRead = value; }
+
     private const int ReadTimeoutMs = 3000;
 
     private readonly nint _d, _win;
@@ -145,6 +148,7 @@ internal sealed unsafe class X11Clipboard : IClipboardPlatform, IDisposable
             var selection = e.Long(56);
             if (selection != _clipboard) return;
             if (owner == _win || owner == 0) return; // scritti da Varco, o selezione vuota
+            if (!_shouldRead()) return; // nessun PC collegato che li riceve: non si legge niente
             StartRead(e.Long(64));
             return;
         }
