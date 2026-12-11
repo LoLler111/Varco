@@ -52,6 +52,61 @@ public class CryptoTests
         await Assert.ThrowsAnyAsync<Exception>(() => ta);
     }
 
+    [Fact]
+    public async Task SealFrame_writes_the_same_bytes_as_Seal_plus_AppendFrame()
+    {
+        var k1 = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var k2 = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        using var direct = new FrameCipher(k1, k2);
+        using var classic = new FrameCipher(k1, k2);
+        using var receiver = new FrameCipher(k2, k1);
+        var a = new System.Buffers.ArrayBufferWriter<byte>();
+        var b = new System.Buffers.ArrayBufferWriter<byte>();
+        Message[] msgs = [new MouseMove(-3, 7), new Ping(123456789), new KeyMsg(0x41, 0x1E, KeyFlags.Up), new Leave()];
+        foreach (var m in msgs)
+        {
+            var plain = MessageCodec.Encode(m);
+            direct.SealFrame(a, plain);
+            Framing.AppendFrame(b, classic.Seal(plain));
+        }
+        Assert.Equal(b.WrittenSpan.ToArray(), a.WrittenSpan.ToArray());
+
+        // E il ricevente li legge uno dopo l'altro.
+        using var ms = new MemoryStream(a.WrittenSpan.ToArray());
+        var header = new byte[4];
+        foreach (var m in msgs)
+            Assert.Equal(m, MessageCodec.Decode(receiver.Open(await Framing.ReadFrameAsync(ms, header, default))));
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(-3, 7)]
+    [InlineData(int.MinValue, int.MaxValue)]
+    public void MouseMove_fast_encoding_matches_BinaryWriter_layout(int dx, int dy)
+    {
+        using var ms = new MemoryStream();
+        using (var w = new BinaryWriter(ms))
+        {
+            w.Write((byte)MsgType.MouseMove);
+            w.Write(dx);
+            w.Write(dy);
+        }
+        var encoded = MessageCodec.Encode(new MouseMove(dx, dy));
+        Assert.Equal(ms.ToArray(), encoded);
+        Assert.Equal(new MouseMove(dx, dy), MessageCodec.Decode(encoded));
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(-1L)]
+    [InlineData(long.MaxValue)]
+    public void Ping_and_Pong_fast_encoding_roundtrip(long ts)
+    {
+        Assert.Equal(new Ping(ts), MessageCodec.Decode(MessageCodec.Encode(new Ping(ts))));
+        Assert.Equal(new Pong(ts), MessageCodec.Decode(MessageCodec.Encode(new Pong(ts))));
+        Assert.Equal(9, MessageCodec.Encode(new Ping(ts)).Length);
+    }
+
     private static async Task<(NetworkStream, NetworkStream)> Pair()
     {
         var l = new TcpListener(IPAddress.Loopback, 0);
@@ -76,7 +131,10 @@ public class ReconnectTests : IAsyncLifetime
         GroupKey.TryParse(GroupKey.Generate(), out _key);
     }
 
-    private NetworkNode NewNode(string name, Guid? id = null, int port = 0, params string[] manual)
+    private NetworkNode NewNode(string name, Guid? id = null, int port = 0, params string[] manual) =>
+        NewNode(name, id, port, resolver: null, manual);
+
+    private NetworkNode NewNode(string name, Guid? id, int port, Func<string, CancellationToken, Task<IPAddress[]>>? resolver, params string[] manual)
     {
         var n = new NetworkNode(id ?? Guid.NewGuid(), name, _key, new NodeOptions
         {
@@ -89,6 +147,7 @@ public class ReconnectTests : IAsyncLifetime
             ConnectTimeoutMs = 500,
             HandshakeTimeoutMs = 1000,
             ManualAddresses = manual,
+            Resolver = resolver,
         });
         _nodes.Add(n);
         return n;
@@ -247,6 +306,71 @@ public class ReconnectTests : IAsyncLifetime
         await Task.Delay(800);
         Assert.Equal(before, aDisconnects);
     }
+
+    [Fact]
+    public async Task Manual_hostname_connects_once_dns_answers()
+    {
+        // Il servizio parte prima della rete: il nome dell'altro PC per un po' non si risolve. Prima restava escluso fino al riavvio.
+        var b = NewNode("B");
+        var lookups = 0;
+        var a = NewNode("A", null, 0, (host, _) =>
+        {
+            Assert.Equal("altro-pc", host);
+            return Interlocked.Increment(ref lookups) <= 2
+                ? Task.FromException<IPAddress[]>(new SocketException((int)SocketError.HostNotFound))
+                : Task.FromResult(new[] { IPAddress.Loopback });
+        }, $"altro-pc:{b.ListenPort}");
+        a.Start(); b.Start();
+
+        await Eventually(() => a.IsConnected(b.Me.Id) && b.IsConnected(a.Me.Id), what: "connessione dopo che il DNS risponde");
+        Assert.True(lookups >= 3);
+    }
+
+    [Fact]
+    public async Task Manual_hostname_with_slow_dns_does_not_block_and_retries()
+    {
+        var b = NewNode("B");
+        var lookups = 0;
+        var a = NewNode("A", null, 0, async (_, ct) =>
+        {
+            // La prima risposta non arriva mai: il tentativo deve scadere da solo e riprovare.
+            if (Interlocked.Increment(ref lookups) == 1) await Task.Delay(Timeout.Infinite, ct);
+            return [IPAddress.Loopback];
+        }, $"altro-pc:{b.ListenPort}");
+        a.Start(); b.Start();
+
+        await Eventually(() => a.IsConnected(b.Me.Id), what: "connessione dopo un DNS bloccato");
+    }
+
+    [Fact]
+    public async Task Manual_localhost_name_connects_with_real_dns()
+    {
+        var b = NewNode("B");
+        var a = NewNode("A", manual: $"localhost:{b.ListenPort}");
+        a.Start(); b.Start();
+        await Eventually(() => a.IsConnected(b.Me.Id) && b.IsConnected(a.Me.Id), what: "connessione a localhost");
+    }
+
+    [Theory]
+    [InlineData("192.168.1.20", "192.168.1.20:47800", null, 0)]
+    [InlineData(" 10.0.0.5:5000 ", "10.0.0.5:5000", null, 0)]
+    [InlineData("ufficio-pc", null, "ufficio-pc", 47800)]
+    [InlineData("ufficio-pc:5000", null, "ufficio-pc", 5000)]
+    public void Manual_address_parsing_needs_no_dns(string text, string? ep, string? host, int port)
+    {
+        Assert.True(NetworkNode.TryParseLiteral(text, 47800, out var e, out var h, out var p));
+        Assert.Equal(ep, e?.ToString());
+        Assert.Equal(host, h);
+        if (host is not null) Assert.Equal(port, p);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("ufficio-pc:0")]
+    [InlineData("ufficio-pc:70000")]
+    public void Manual_address_parsing_rejects_invalid(string text) =>
+        Assert.False(NetworkNode.TryParseLiteral(text, 47800, out _, out _, out _));
 
     private static int FreePort()
     {

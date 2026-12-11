@@ -201,9 +201,10 @@ public sealed class PeerConnection : IAsyncDisposable
             // Bufferizzato: intestazione e contenuto di un frame (e i frame arrivati insieme sul Wi-Fi) con una sola lettura dal socket.
             // Dopo l'handshake nessuno legge più direttamente da _stream, quindi non si perdono byte.
             var input = new BufferedStream(_stream, 16 * 1024);
+            var header = new byte[4];
             while (!_cts.IsCancellationRequested)
             {
-                var frame = await Framing.ReadFrameAsync(input, _cts.Token).ConfigureAwait(false);
+                var frame = await Framing.ReadFrameAsync(input, header, _cts.Token).ConfigureAwait(false);
                 Volatile.Write(ref _lastReceived, Environment.TickCount64);
                 var msg = MessageCodec.Decode(_cipher.Open(frame));
                 switch (msg)
@@ -242,14 +243,14 @@ public sealed class PeerConnection : IAsyncDisposable
                     if (ReferenceEquals(plain, BulkReady)) bulkPending = true;
                     else if (ReferenceEquals(plain, AudioReady))
                     {
-                        while (_audio.TryDequeue(out var sound)) Framing.AppendFrame(batch, _cipher.Seal(sound));
+                        while (_audio.TryDequeue(out var sound)) _cipher.SealFrame(batch, sound);
                     }
-                    else Framing.AppendFrame(batch, _cipher.Seal(plain));
+                    else _cipher.SealFrame(batch, plain);
                 }
                 // Al massimo un pezzo voluminoso per scrittura; se ne restano, ci si risveglia per il prossimo.
                 if ((bulkPending || !_bulk.IsEmpty) && _bulk.TryDequeue(out var big))
                 {
-                    Framing.AppendFrame(batch, _cipher.Seal(big));
+                    _cipher.SealFrame(batch, big);
                     if (!_bulk.IsEmpty) _outbox.Writer.TryWrite(BulkReady);
                 }
                 if (batch.WrittenCount == 0) continue;

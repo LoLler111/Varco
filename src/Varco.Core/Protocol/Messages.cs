@@ -280,6 +280,13 @@ public static class MessageCodec
 
     public static byte[] Encode(Message m)
     {
+        // I messaggi più frequenti (movimenti, ping del heartbeat) senza MemoryStream né BinaryWriter: stessi byte.
+        switch (m)
+        {
+            case MouseMove mm: return Fixed9(MsgType.MouseMove, (uint)mm.Dx | (ulong)(uint)mm.Dy << 32);
+            case Ping p: return Fixed9(MsgType.Ping, (ulong)p.Timestamp);
+            case Pong p: return Fixed9(MsgType.Pong, (ulong)p.Timestamp);
+        }
         using var ms = new MemoryStream(16);
         using var w = new BinaryWriter(ms, Encoding.UTF8);
         switch (m)
@@ -342,9 +349,29 @@ public static class MessageCodec
         return ms.ToArray();
     }
 
+    private static byte[] Fixed9(MsgType type, ulong payload)
+    {
+        var b = new byte[9];
+        b[0] = (byte)type;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(1), payload);
+        return b;
+    }
+
     /// <summary>Decodifica; restituisce null per tipi sconosciuti (compatibilità con versioni future).</summary>
     public static Message? Decode(byte[] data)
     {
+        if (data.Length >= 9)
+        {
+            var payload = data.AsSpan(1);
+            switch ((MsgType)data[0])
+            {
+                case MsgType.MouseMove:
+                    return new MouseMove(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(payload),
+                                         System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(payload[4..]));
+                case MsgType.Ping: return new Ping(System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(payload));
+                case MsgType.Pong: return new Pong(System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(payload));
+            }
+        }
         using var r = new BinaryReader(new MemoryStream(data), Encoding.UTF8);
         var type = (MsgType)r.ReadByte();
         return type switch

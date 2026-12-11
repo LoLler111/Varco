@@ -27,10 +27,12 @@ internal static class Framing
         w.Advance(4 + payload.Length);
     }
 
-    public static async Task<byte[]> ReadFrameAsync(Stream s, CancellationToken ct)
+    public static Task<byte[]> ReadFrameAsync(Stream s, CancellationToken ct) => ReadFrameAsync(s, new byte[4], ct);
+
+    /// <param name="header">Buffer di 4 byte per la lunghezza, riusato da chi legge molti frame di seguito.</param>
+    public static async Task<byte[]> ReadFrameAsync(Stream s, byte[] header, CancellationToken ct)
     {
-        var header = new byte[4];
-        await s.ReadExactlyAsync(header, ct).ConfigureAwait(false);
+        await s.ReadExactlyAsync(header.AsMemory(0, 4), ct).ConfigureAwait(false);
         var len = BinaryPrimitives.ReadUInt32LittleEndian(header);
         if (len > MaxFrame) throw new InvalidDataException($"Frame troppo grande ({len} byte)");
         var payload = new byte[len];
@@ -65,6 +67,24 @@ public sealed class FrameCipher : IDisposable
             _send.Encrypt(nonce, plain, output.AsSpan(0, plain.Length), output.AsSpan(plain.Length));
         }
         return output;
+    }
+
+    /// <summary>
+    /// Cifra e accoda il frame (lunghezza + testo cifrato + tag) direttamente in <paramref name="w"/>:
+    /// come <c>Framing.AppendFrame(w, Seal(plain))</c>, senza l'array intermedio né la copia.
+    /// </summary>
+    public void SealFrame(System.Buffers.IBufferWriter<byte> w, ReadOnlySpan<byte> plain)
+    {
+        var len = plain.Length + TagSize;
+        var span = w.GetSpan(4 + len);
+        BinaryPrimitives.WriteUInt32LittleEndian(span, (uint)len);
+        Span<byte> nonce = stackalloc byte[12];
+        lock (_sendGate)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(nonce[4..], _sendCounter++);
+            _send.Encrypt(nonce, plain, span.Slice(4, plain.Length), span.Slice(4 + plain.Length, TagSize));
+        }
+        w.Advance(4 + len);
     }
 
     /// <summary>Decifra; lancia <see cref="CryptographicException"/> se il frame è stato alterato o riordinato.</summary>

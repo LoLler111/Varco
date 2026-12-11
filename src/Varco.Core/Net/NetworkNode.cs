@@ -50,6 +50,8 @@ public sealed class NodeOptions
     public int RelayAfterMs { get; init; } = 8000;
     /// <summary>Dopo un inoltro non riuscito, attesa prima di riprovare (ms).</summary>
     public int RelayRetryMs { get; init; } = 10_000;
+    /// <summary>Solo test: risolve i nomi degli indirizzi manuali al posto del DNS.</summary>
+    internal Func<string, CancellationToken, Task<IPAddress[]>>? Resolver { get; init; }
 }
 
 /// <summary>
@@ -92,6 +94,8 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
     private readonly Dictionary<Guid, (Guid A, Guid B)> _relays = new();
     private readonly Dictionary<Guid, HashSet<Guid>> _peerLists = new();
     private readonly HashSet<Guid> _relayAttempts = new();
+    /// <summary>Indirizzi manuali già risolti, per gli annunci unicast (la discovery non fa mai richieste DNS).</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IPAddress> _manualTargets = new();
 
     public LocalIdentity Me { get; }
     public int ListenPort { get; }
@@ -137,14 +141,24 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
         }
         foreach (var a in options.ManualAddresses)
         {
-            if (!TryParseEndpoint(a, options.TcpPort == 0 ? 47800 : options.TcpPort, out var ep)) continue;
-            if (IsOwnEndpoint(ep))
+            // Un nome (es. "ufficio-pc") qui non si risolve: il DNS può non essere ancora pronto (servizio avviato prima della rete)
+            // e l'indirizzo può cambiare. Lo risolve il ciclo dello slot a ogni tentativo, senza bloccare nessuno.
+            if (!TryParseLiteral(a, options.TcpPort == 0 ? 47800 : options.TcpPort, out var ep, out var host, out var hostPort))
+            {
+                Log.Info($"Indirizzo manuale {a} non valido: ignorato");
+                continue;
+            }
+            if (ep is not null && IsOwnEndpoint(ep))
             {
                 Log.Info($"Indirizzo manuale {a} ignorato: è questo PC");
                 continue;
             }
-            var slot = new PeerSlot(null, a);
-            slot.AddEndpoint(ep, front: true);
+            var slot = new PeerSlot(null, a) { Host = host, HostPort = hostPort };
+            if (ep is not null)
+            {
+                slot.AddEndpoint(ep, front: true);
+                _manualTargets[a] = ep.Address;
+            }
             _slots["addr:" + a] = slot;
         }
 
@@ -465,6 +479,9 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
         private readonly SemaphoreSlim _signal = new(0, 1);
 
         public Guid? Id { get; } = id;
+        /// <summary>Per gli slot "indirizzo manuale" scritti come nome: il nome da risolvere a ogni tentativo, e la porta.</summary>
+        public string? Host { get; init; }
+        public int HostPort { get; init; }
         /// <summary>Per gli slot "indirizzo manuale": l'ID scoperto dopo il primo handshake.</summary>
         public Guid? ResolvedId { get; set; }
         public string Name { get; set; } = name;
@@ -577,10 +594,24 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
                 continue;
             }
 
+            if (slot.Host is not null)
+            {
+                slot.Connecting = true;
+                await ResolveHostAsync(slot, ct).ConfigureAwait(false);
+            }
+
             var eps = slot.Endpoints();
             if (eps.Count == 0)
             {
-                await slot.WaitAsync(5000, ct).ConfigureAwait(false);
+                slot.Connecting = false;
+                if (slot.Host is null)
+                {
+                    await slot.WaitAsync(5000, ct).ConfigureAwait(false);
+                    continue;
+                }
+                // Nome non ancora risolto (DNS non pronto): si riprova con il backoff normale, azzerato dai segnali di rete.
+                await slot.WaitAsync(slot.BackoffMs, ct).ConfigureAwait(false);
+                slot.BackoffMs = Math.Min(slot.BackoffMs * 2, _opt.BackoffMaxMs);
                 continue;
             }
 
@@ -599,6 +630,50 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
 
             await slot.WaitAsync(slot.BackoffMs, ct).ConfigureAwait(false);
             slot.BackoffMs = Math.Min(slot.BackoffMs * 2, _opt.BackoffMaxMs);
+        }
+    }
+
+    /// <summary>
+    /// Risolve il nome di un indirizzo manuale (con un tempo massimo) e mette in testa gli indirizzi trovati.
+    /// Se il DNS non risponde si riprova al giro successivo con gli indirizzi già noti.
+    /// </summary>
+    private async Task ResolveHostAsync(PeerSlot slot, CancellationToken ct)
+    {
+        var host = slot.Host!;
+        IPAddress[] found;
+        try
+        {
+            using var t = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            t.CancelAfter(_opt.ConnectTimeoutMs);
+            found = _opt.Resolver is { } resolve
+                ? await resolve(host, t.Token).ConfigureAwait(false)
+                : await Dns.GetHostAddressesAsync(host, t.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            var msg = ex is OperationCanceledException ? $"il DNS non risponde per {host}" : $"nome {host} non trovato";
+            if (msg != slot.LastError)
+            {
+                slot.LastError = msg;
+                Log.Info($"Indirizzo manuale {slot.Name}: {msg}, riprovo");
+            }
+            return;
+        }
+        catch (OperationCanceledException) { return; }
+
+        var v4 = found.Select(Normalize).Where(a => a.AddressFamily == AddressFamily.InterNetwork).Distinct().ToList();
+        // In ordine inverso: inseriti in testa, il primo indirizzo del DNS resta il primo.
+        for (var i = v4.Count - 1; i >= 0; i--)
+        {
+            var ep = new IPEndPoint(v4[i], slot.HostPort);
+            if (IsOwnEndpoint(ep)) continue;
+            slot.AddEndpoint(ep, front: true);
+        }
+        if (v4.FirstOrDefault(a => !IsOwnEndpoint(new IPEndPoint(a, slot.HostPort))) is { } first) _manualTargets[slot.Name] = first;
+        else if (v4.Count > 0 && slot.LastError != "è questo PC")
+        {
+            slot.LastError = "è questo PC";
+            Log.Info($"Indirizzo manuale {slot.Name}: è questo PC");
         }
     }
 
@@ -1057,11 +1132,11 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
     private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e) =>
         Kick(e.IsAvailable ? "rete disponibile" : "rete non disponibile");
 
+    /// <summary>Gli indirizzi manuali già noti (mai una richiesta DNS qui: la chiama il ciclo degli annunci ogni 2 s).</summary>
     private IEnumerable<IPEndPoint> ManualDiscoveryTargets()
     {
         if (_opt.DiscoveryPort <= 0) yield break;
-        foreach (var a in _opt.ManualAddresses)
-            if (TryParseEndpoint(a, 0, out var ep)) yield return new IPEndPoint(ep.Address, _opt.DiscoveryPort);
+        foreach (var a in _manualTargets.Values) yield return new IPEndPoint(a, _opt.DiscoveryPort);
     }
 
     // ───────────────────────────── utilità ─────────────────────────────
@@ -1112,26 +1187,41 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
     public static bool TryParseEndpoint(string text, int defaultPort, out IPEndPoint ep)
     {
         ep = null!;
-        if (string.IsNullOrWhiteSpace(text)) return false;
-        text = text.Trim();
-        if (IPEndPoint.TryParse(text, out var parsed))
-        {
-            ep = new IPEndPoint(Normalize(parsed.Address), parsed.Port == 0 ? defaultPort : parsed.Port);
-            return ep.Port != 0;
-        }
-        // nome host (eventualmente con porta)
-        var host = text;
-        var port = defaultPort;
-        var colon = text.LastIndexOf(':');
-        if (colon > 0 && int.TryParse(text[(colon + 1)..], out var p)) { host = text[..colon]; port = p; }
+        if (!TryParseLiteral(text, defaultPort, out var literal, out var host, out var port)) return false;
+        if (literal is not null) { ep = literal; return true; }
         try
         {
-            var addr = Dns.GetHostAddresses(host).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
-            if (addr is null || port == 0) return false;
+            var addr = Dns.GetHostAddresses(host!).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
+            if (addr is null) return false;
             ep = new IPEndPoint(addr, port);
             return true;
         }
         catch { return false; }
+    }
+
+    /// <summary>
+    /// Legge un indirizzo senza DNS: un IP (eventualmente con porta) dà <paramref name="ep"/>, un nome (eventualmente con porta)
+    /// dà <paramref name="host"/> e <paramref name="port"/>. False se il testo è vuoto o la porta manca.
+    /// </summary>
+    internal static bool TryParseLiteral(string text, int defaultPort, out IPEndPoint? ep, out string? host, out int port)
+    {
+        ep = null; host = null; port = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        text = text.Trim();
+        if (IPEndPoint.TryParse(text, out var parsed))
+        {
+            port = parsed.Port == 0 ? defaultPort : parsed.Port;
+            if (port == 0) return false;
+            ep = new IPEndPoint(Normalize(parsed.Address), port);
+            return true;
+        }
+        // nome host (eventualmente con porta)
+        host = text;
+        port = defaultPort;
+        var colon = text.LastIndexOf(':');
+        if (colon > 0 && int.TryParse(text[(colon + 1)..], out var p)) { host = text[..colon]; port = p; }
+        if (port is <= 0 or > 65535 || host.Length == 0) { host = null; return false; }
+        return true;
     }
 
     private static void SafeInvoke(Action a)
