@@ -173,6 +173,32 @@ public sealed class Layout
         e.Height = height;
     }
 
+    /// <summary>
+    /// True se almeno un monitor di <paramref name="a"/> tocca un monitor di <paramref name="b"/> lungo un bordo
+    /// (entro <see cref="EdgeTolerance"/>), con un tratto in comune: il cursore può passare dall'uno all'altro.
+    /// </summary>
+    public static bool Touch(LayoutEntry a, LayoutEntry b)
+    {
+        foreach (var r in a.Screens())
+        foreach (var o in b.Screens())
+        {
+            var side = Math.Min(r.Bottom, o.Bottom) - Math.Max(r.Top, o.Top) > EdgeTolerance
+                       && (Math.Abs(r.Right - o.Left) <= EdgeTolerance || Math.Abs(o.Right - r.Left) <= EdgeTolerance);
+            var stacked = Math.Min(r.Right, o.Right) - Math.Max(r.Left, o.Left) > EdgeTolerance
+                          && (Math.Abs(r.Bottom - o.Top) <= EdgeTolerance || Math.Abs(o.Bottom - r.Top) <= EdgeTolerance);
+            if (side || stacked) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Sposta <paramref name="e"/> nel punto più vicino in cui tocca un altro PC senza sovrapporsi (vedi <see cref="LayoutSnap"/>).</summary>
+    public void Reattach(LayoutEntry e)
+    {
+        var others = Entries.Where(o => o != e && o.Width > 0 && o.Height > 0).SelectMany(o => o.Screens()).ToList();
+        var mine = e.Screens().Select(r => new Rect(r.Left - e.X, r.Top - e.Y, r.Right - e.X, r.Bottom - e.Y)).ToList();
+        (e.X, e.Y) = LayoutSnap.Snap(others, mine, e.X, e.Y, 0);
+    }
+
     /// <summary>Riassunto leggibile per il log: versione e rettangolo di ogni PC.</summary>
     public string Describe() =>
         $"v{Version}: " + string.Join("; ", Entries.Select(e =>
@@ -269,6 +295,11 @@ public sealed class LayoutManager
     // Monitor principale di Windows (quello in 0,0), relativo all'angolo in alto a sinistra del desktop.
     private LayoutMonitor? _selfPrimary;
     private Layout _current;
+    // La disposizione com'era all'ultima scelta dell'utente o all'ultimo layout ricevuto, prima dei cambi di monitor
+    // di questo PC venuti dopo. Ogni cambio di monitor riparte da qui: quando Windows riaccende i monitor dopo una
+    // serie di configurazioni di passaggio (monitor in standby, driver video che riparte), la disposizione torna
+    // com'era, invece di accumulare gli spostamenti di ogni passaggio fino a staccare i PC vicini.
+    private Layout _anchor;
 
     /// <summary>Il layout è cambiato: va salvato e inviato agli altri.</summary>
     public event Action<Layout>? Changed;
@@ -279,6 +310,7 @@ public sealed class LayoutManager
         _selfName = selfName;
         _current = initial.Clone();
         _current.Normalize();
+        _anchor = _current.Clone();
         EnsureMembers([]);
     }
 
@@ -301,6 +333,7 @@ public sealed class LayoutManager
             {
                 _current = incoming.Clone();
                 _current.Normalize();
+                _anchor = _current.Clone();
             }
         }
         // Se il layout adottato non contiene me o i PC connessi (o ha la mia dimensione sbagliata) lo correggo e riparte la propagazione.
@@ -321,26 +354,46 @@ public sealed class LayoutManager
             {
                 if (_current.Find(id) is not null) continue;
                 var (w, h) = id == _self && _selfSize is { } s ? s : (Layout.DefaultWidth, Layout.DefaultHeight);
-                var last = _current.Entries.MaxBy(e => e.Right);
-                _current.Entries.Add(new LayoutEntry { Id = id, Name = name, X = last?.Right ?? 0, Y = last?.Y ?? 0, Width = w, Height = h });
+                AddAtRight(_current, id, name, w, h);
+                if (_anchor.Find(id) is null) AddAtRight(_anchor, id, name, w, h);
                 reasons.Add($"aggiunto {name}");
             }
-            if (_selfSize is { } size && _selfMonitors is { } mons && _current.Find(_self) is { } me
-                && (me.Width != size.W || me.Height != size.H || !me.Monitors.SequenceEqual(mons)))
+            if (_selfSize is { } size && _selfMonitors is { } mons && _current.Find(_self) is { } cur
+                && (cur.Width != size.W || cur.Height != size.H || !cur.Monitors.SequenceEqual(mons)))
             {
+                var before = $"{cur.X},{cur.Y} {cur.Width}x{cur.Height}";
+                // Si riparte dalla disposizione di riferimento (vedi _anchor), se ha gli stessi PC di quella attuale.
+                var basis = _anchor.Find(_self) is not null && _anchor.Entries.Count == _current.Entries.Count
+                            && _current.Entries.All(e => _anchor.Find(e.Id) is not null)
+                    ? _anchor.Clone() : _current.Clone();
+                var me = basis.Find(_self)!;
+                var touching = basis.Entries.Where(n => n != me && Layout.Touch(n, me)).Select(n => n.Id).ToList();
                 // Il monitor principale resta dov'era nella disposizione: collegando un monitor sopra o a sinistra
                 // il rettangolo cresce da quella parte, invece di spingere in giù (o a destra) lo schermo del PC.
                 var (dx, dy) = PrimaryShift(me, _selfPrimary);
-                var before = $"{me.X},{me.Y} {me.Width}x{me.Height}";
-                _current.Reframe(me, me.X + dx, me.Y + dy, size.W, size.H);
+                basis.Reframe(me, me.X + dx, me.Y + dy, size.W, size.H);
                 me.Monitors = mons.ToList();
-                _current.ToOrigin();
+                // Un PC che toccava questo e ora non tocca più nessuno resterebbe irraggiungibile: lo si riattacca
+                // nel punto più vicino. Se i monitor tornano come prima, si riparte comunque da _anchor.
+                foreach (var id in touching)
+                    if (basis.Find(id) is { } n && !basis.Entries.Any(o => o != n && Layout.Touch(n, o)))
+                        basis.Reattach(n);
+                basis.ToOrigin();
+                basis.Version = _current.Version;
+                basis.Author = _current.Author;
+                _current = basis;
                 reasons.Add($"monitor di questo PC cambiati ({before} → {me.Width}x{me.Height}, {Math.Max(1, mons.Count)} monitor)");
             }
             if (reasons.Count > 0) Bump();
         }
         if (reasons.Count > 0) Raise(string.Join(", ", reasons));
         return reasons.Count > 0;
+    }
+
+    private static void AddAtRight(Layout l, Guid id, string name, int w, int h)
+    {
+        var last = l.Entries.MaxBy(e => e.Right);
+        l.Entries.Add(new LayoutEntry { Id = id, Name = name, X = last?.Right ?? 0, Y = last?.Y ?? 0, Width = w, Height = h });
     }
 
     /// <summary>
@@ -386,7 +439,7 @@ public sealed class LayoutManager
     /// <summary>Riparte da zero (es. ingresso in un altro gruppo): la versione 0 perde contro qualsiasi layout del gruppo.</summary>
     public void Reset()
     {
-        lock (_gate) _current = new Layout();
+        lock (_gate) _current = _anchor = new Layout();
         EnsureMembers([]);
         lock (_gate) { _current.Version = 0; _current.Author = Guid.Empty; }
         Raise("azzerata");
@@ -405,6 +458,7 @@ public sealed class LayoutManager
             }
             _current.ToOrigin();
             Bump();
+            _anchor = _current.Clone();
         }
         Raise("spostata dall'utente");
     }
@@ -417,6 +471,7 @@ public sealed class LayoutManager
             if (_current.Entries.RemoveAll(e => e.Id != _self && ids.Contains(e.Id)) == 0) return;
             _current.ToOrigin();
             Bump();
+            _anchor = _current.Clone();
         }
         Raise("rimossi dei PC");
     }
@@ -437,6 +492,7 @@ public sealed class LayoutManager
                 return e;
             }).ToList();
             Bump();
+            _anchor = _current.Clone();
         }
         Raise("PC messi in fila dall'utente");
     }

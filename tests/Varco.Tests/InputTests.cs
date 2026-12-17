@@ -371,6 +371,87 @@ public class LayoutTests
         Assert.Equal((2000, 1080), (b.X, b.Y));
     }
 
+    // Fisso (A) con due monitor uno sopra l'altro, come in Windows: [0,0 3440x1440] principale e [377,-1440 2560x1440] sopra.
+    private static readonly Rect[] DeskMonitors = [new(0, 0, 3440, 1440), new(377, -1440, 2937, 0)];
+
+    private static Layout LaptopRightOfDesk() => new()
+    {
+        Version = 163,
+        Author = B,
+        Entries =
+        [
+            new LayoutEntry
+            {
+                Id = A, Name = "A", X = 0, Y = 0, Width = 3440, Height = 2880,
+                Monitors = [new LayoutMonitor(0, 1440, 3440, 1440), new LayoutMonitor(377, 0, 2560, 1440)],
+            },
+            new LayoutEntry { Id = B, Name = "B", X = 3440, Y = 1680, Width = 1920, Height = 1200 },
+        ],
+    };
+
+    [Fact]
+    public void Monitors_waking_up_through_transient_configurations_leave_the_neighbor_where_it_was()
+    {
+        // Dai log: mentre i monitor del fisso si riaccendono, Windows passa per configurazioni di passaggio.
+        // Prima il portatile finiva sotto il fisso, staccato di 240 pixel: il mouse non passava più.
+        var lm = new LayoutManager(A, "A", LaptopRightOfDesk());
+        lm.SetSelfMonitors(DeskMonitors);
+        Assert.Equal(163, lm.Current.Version);
+        Assert.Equal(B, lm.Cross(A, Edge.Right, 0.9f)?.Id);
+
+        lm.SetSelfMonitors([new Rect(0, 0, 3440, 2880)]);
+        lm.SetSelfMonitors([new Rect(0, 0, 864, 540), new Rect(864, 0, 1728, 540)]);
+        Assert.Contains(lm.Current.Entries, e => e.Id == B && Layout.Touch(e, lm.Current.Find(A)!)); // mai irraggiungibile
+        lm.SetSelfMonitors([new Rect(0, 0, 864, 540), new Rect(864, 0, 1728, 540), new Rect(1728, 0, 5184, 1440)]);
+        Assert.True(Layout.Touch(lm.Current.Find(B)!, lm.Current.Find(A)!));
+        lm.SetSelfMonitors(DeskMonitors);
+
+        var cur = lm.Current;
+        Assert.Equal((3440, 1680), (cur.Find(B)!.X, cur.Find(B)!.Y));
+        Assert.Equal((0, 0), (cur.Find(A)!.X, cur.Find(A)!.Y));
+        Assert.Equal(B, lm.Cross(A, Edge.Right, 0.9f)?.Id);
+        Assert.Equal(A, lm.Cross(B, Edge.Left, 0.5f)?.Id);
+        Assert.True(cur.Version > 163); // le versioni crescono sempre: gli altri PC adottano il ritorno
+    }
+
+    [Fact]
+    public void A_monitor_gone_for_good_does_not_leave_a_neighbor_unreachable()
+    {
+        // Il portatile tocca solo il monitor di sopra; quel monitor sparisce e non torna.
+        var l = new Layout
+        {
+            Entries =
+            [
+                new LayoutEntry
+                {
+                    Id = A, Name = "A", X = 0, Y = 0, Width = 3440, Height = 2880,
+                    Monitors = [new LayoutMonitor(0, 1440, 3440, 1440), new LayoutMonitor(377, 0, 2560, 1440)],
+                },
+                new LayoutEntry { Id = B, Name = "B", X = 377, Y = -1200, Width = 1920, Height = 1200 },
+            ],
+        };
+        l.ToOrigin();
+        var lm = new LayoutManager(A, "A", l);
+        lm.SetSelfMonitors(DeskMonitors);
+        Assert.Equal(B, lm.Cross(A, Edge.Top, 0.5f)?.Id);
+
+        lm.SetSelfMonitors([new Rect(0, 0, 3440, 1440)]);
+        Assert.True(Layout.Touch(lm.Current.Find(B)!, lm.Current.Find(A)!));
+    }
+
+    [Fact]
+    public void A_user_move_during_a_transient_configuration_is_kept()
+    {
+        var lm = new LayoutManager(A, "A", LaptopRightOfDesk());
+        lm.SetSelfMonitors(DeskMonitors);
+        lm.SetSelfMonitors([new Rect(0, 0, 3440, 1440)]);              // il monitor di sopra si spegne
+        var a = lm.Current.Find(A)!;
+        lm.SetPositions([(B, a.X - 1920, a.Y)]);                       // l'utente mette il portatile a sinistra
+        lm.SetSelfMonitors(DeskMonitors);                              // e il monitor torna
+        Assert.Equal(B, lm.Cross(A, Edge.Left, 0.9f)?.Id);
+        Assert.Null(lm.Cross(A, Edge.Right, 0.9f));
+    }
+
     [Fact]
     public void Monitors_survive_the_wire_format()
     {
