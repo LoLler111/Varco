@@ -211,11 +211,29 @@ public class ReconnectTests : IAsyncLifetime
         var disconnected = new TaskCompletionSource();
         a.PeerDisconnected += (_, _) => disconnected.TrySetResult();
         a.Start(); b.Start();
-        await Eventually(() => a.IsConnected(b.Me.Id), what: "connessione iniziale");
+        // Anche B: registra la connessione un attimo dopo A, e congelarlo prima non congelerebbe niente.
+        await Eventually(() => a.IsConnected(b.Me.Id) && b.IsConnected(a.Me.Id), what: "connessione iniziale");
 
         // Simula un PC "congelato" (standby, cavo staccato): il socket resta aperto ma non arriva più nulla.
         FreezeConnections(b);
         await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
+    public void Heartbeat_does_not_blame_the_peer_for_a_local_stall()
+    {
+        const int interval = 100, timeout = 600, tick = 50;
+        // Controllo puntuale: nessuno sconto.
+        Assert.Equal(1000, PeerConnection.ExcuseStall(1000, 1050, 1000, tick, interval));
+        // Questo PC è rimasto fermo 950 ms (thread pool saturo, processo sospeso): le risposte dell'altro possono
+        // aspettare nel socket, quindi la connessione non va chiusa al risveglio.
+        var excused = PeerConnection.ExcuseStall(1000, 2000, 1000, tick, interval);
+        Assert.True(2000 - excused <= timeout);
+        Assert.True(excused <= 2000);
+        // L'altro PC muto mentre questo gira regolarmente: il timeout scatta come sempre.
+        long last = 1000, t = 1000;
+        while (t - last <= timeout) { t += tick; last = PeerConnection.ExcuseStall(last, t, t - tick, tick, interval); }
+        Assert.Equal(1000, last);
     }
 
     [Fact]
