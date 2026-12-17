@@ -266,14 +266,25 @@ public sealed class PeerConnection : IAsyncDisposable
     private async Task HeartbeatLoop()
     {
         var idleTick = Math.Max(50, _intervalMs / 2);
+        var lastTick = Environment.TickCount64;
         try
         {
             while (!_cts.IsCancellationRequested)
             {
                 var active = InputActive;
-                await Task.Delay(active ? ActivePingMs / 2 : idleTick, _cts.Token).ConfigureAwait(false);
+                var tick = active ? ActivePingMs / 2 : idleTick;
+                await Task.Delay(tick, _cts.Token).ConfigureAwait(false);
                 var now = Environment.TickCount64;
-                if (now - Volatile.Read(ref _lastReceived) > _timeoutMs)
+                // Svegliati molto in ritardo: era fermo questo PC (processo o thread pool bloccati, CPU satura), non
+                // l'altro. Le sue risposte possono essere già arrivate e aspettare la lettura nel socket: il tempo in
+                // cui qui non girava niente non conta come silenzio dell'altro PC. Senza questo, alla ripresa si chiudeva
+                // una connessione sana, perdendo i messaggi appena arrivati e non ancora letti.
+                var cur = Volatile.Read(ref _lastReceived);
+                var excused = ExcuseStall(cur, now, lastTick, tick, _intervalMs);
+                lastTick = now;
+                // Se intanto il loop di lettura ha aggiornato l'ultima ricezione, vale la sua.
+                if (excused != cur) Interlocked.CompareExchange(ref _lastReceived, excused, cur);
+                if (now - Volatile.Read(ref _lastReceived) > _timeoutMs && !DataWaiting())
                 {
                     Close($"nessuna risposta da {_timeoutMs} ms");
                     return;
@@ -288,6 +299,24 @@ public sealed class PeerConnection : IAsyncDisposable
             }
         }
         catch (OperationCanceledException) { }
+    }
+
+    /// <summary>
+    /// L'ultima ricezione da usare per il timeout: se il controllo si è svegliato in ritardo di più di un intervallo
+    /// (<paramref name="now"/> − <paramref name="lastTick"/> − <paramref name="tick"/>), quel ritardo era di questo PC
+    /// e non conta come silenzio dell'altro. Mai oltre <paramref name="now"/>.
+    /// </summary>
+    internal static long ExcuseStall(long lastReceived, long now, long lastTick, int tick, int intervalMs)
+    {
+        var stalled = now - lastTick - tick;
+        return stalled > intervalMs ? Math.Min(now, lastReceived + stalled) : lastReceived;
+    }
+
+    /// <summary>Ci sono byte arrivati e non ancora letti: l'altro PC è vivo, è la lettura qui a essere in ritardo.</summary>
+    private bool DataWaiting()
+    {
+        try { return _socket is { } s && s.Available > 0; }
+        catch { return false; }
     }
 
     public ValueTask DisposeAsync()
