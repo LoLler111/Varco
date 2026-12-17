@@ -20,7 +20,15 @@ internal sealed class WindowsClipboard : IClipboardPlatform, IDisposable
     private const uint WM_SET_CONTENT = 0x8000 + 1;
     private const uint GMEM_MOVEABLE = 0x0002;
     private static readonly IntPtr HWND_MESSAGE = new(-3);
-    private static readonly IntPtr TimerId = new(1);
+    private static readonly IntPtr TimerId = new(1), WriteRetryTimerId = new(2);
+
+    /// <summary>
+    /// Appunti ricevuti che non si sono potuti scrivere: Windows nega gli appunti (errore 5) mentre lo schermo è bloccato,
+    /// oppure un altro programma li tiene aperti a lungo. Si riprova a intervalli finché non riesce, o finché arriva
+    /// qualcosa di più recente (da un altro PC o copiato qui): così si incolla appena sbloccato il PC.
+    /// </summary>
+    private const uint WriteRetryMs = 2000;
+    private ClipContent? _deferred;
 
     /// <summary>Molti programmi scrivono gli appunti in più passaggi: si legge solo quando smettono.</summary>
     private const uint DebounceMs = 150;
@@ -133,6 +141,8 @@ internal sealed class WindowsClipboard : IClipboardPlatform, IDisposable
                 case WM_CLIPBOARDUPDATE:
                     // Scritture nostre (appunti arrivati da un altro PC): non vanno rimandate indietro.
                     if (GetClipboardOwner() == _hwnd || GetClipboardSequenceNumber() == _ownSeq) return IntPtr.Zero;
+                    // Copiato qualcosa qui: è più recente di quello ricevuto e ancora da scrivere.
+                    DropDeferred("copiato qualcosa su questo PC");
                     _oleRetries = 0;
                     SetTimer(hwnd, TimerId, DebounceMs, IntPtr.Zero);
                     return IntPtr.Zero;
@@ -146,7 +156,16 @@ internal sealed class WindowsClipboard : IClipboardPlatform, IDisposable
                     return IntPtr.Zero;
 
                 case WM_SET_CONTENT:
-                    if (Interlocked.Exchange(ref _pending, null) is { } pending) Write(pending);
+                    if (Interlocked.Exchange(ref _pending, null) is { } pending)
+                    {
+                        DropDeferred(null);
+                        Write(pending, retry: false);
+                    }
+                    return IntPtr.Zero;
+
+                case WM_TIMER when wParam == WriteRetryTimerId:
+                    if (_deferred is { } deferred) Write(deferred, retry: true);
+                    else KillTimer(hwnd, WriteRetryTimerId);
                     return IntPtr.Zero;
 
                 case WM_CLOSE:
@@ -375,12 +394,22 @@ internal sealed class WindowsClipboard : IClipboardPlatform, IDisposable
 
     // ───────────── scrittura ─────────────
 
-    private void Write(ClipContent content)
+    private void Write(ClipContent content, bool retry)
     {
-        if (!OpenWithRetry())
+        if (!OpenWithRetry(quiet: retry))
         {
-            Log.Warn("Appunti occupati da un altro programma: contenuto ricevuto non scritto");
+            if (retry) return; // ancora niente: si riprova al prossimo giro del timer
+            _deferred = content;
+            SetTimer(_hwnd, WriteRetryTimerId, WriteRetryMs, IntPtr.Zero);
+            Log.Warn("Appunti ricevuti non ancora scritti (schermo bloccato o appunti tenuti da un altro programma): " +
+                     $"riprovo ogni {WriteRetryMs / 1000} s");
             return;
+        }
+        if (retry)
+        {
+            _deferred = null;
+            KillTimer(_hwnd, WriteRetryTimerId);
+            Log.Info("Appunti ricevuti scritti ora: si possono incollare");
         }
         try
         {
@@ -423,15 +452,24 @@ internal sealed class WindowsClipboard : IClipboardPlatform, IDisposable
         }
     }
 
+    /// <summary>Appunti ricevuti in attesa di essere scritti: non servono più, perché c'è qualcosa di più recente.</summary>
+    private void DropDeferred(string? reason)
+    {
+        if (_deferred is null) return;
+        _deferred = null;
+        KillTimer(_hwnd, WriteRetryTimerId);
+        if (reason is not null) Log.Info($"Appunti ricevuti mai scritti lasciati perdere: {reason}");
+    }
+
     /// <summary>Un altro programma può tenere aperti gli appunti per qualche istante.</summary>
-    private bool OpenWithRetry()
+    private bool OpenWithRetry(bool quiet = false)
     {
         for (var i = 0; i < 10; i++)
         {
             if (OpenClipboard(_hwnd)) return true;
             Thread.Sleep(30);
         }
-        Log.Info($"Appunti occupati da un altro programma: non riesco ad aprirli ({Marshal.GetLastWin32Error()})");
+        if (!quiet) Log.Info($"Non riesco ad aprire gli appunti ({Marshal.GetLastWin32Error()})");
         return false;
     }
 
