@@ -95,20 +95,23 @@ public static class FileTransfer
             }
 
             Log.Info($"Invio di un file a {hs.PeerName} ({length / 1024} KB{(offset > 0 ? $", da {offset / 1024} KB" : "")})");
-            var buf = new byte[1 + ChunkSize];
+            // Un solo buffer per tutto il file: [lunghezza][tipo][dati][tag]. Il file si legge già al suo posto nel frame e si
+            // cifra lì, senza creare array nuovi per ogni pezzo (erano 5 GB di memoria da riciclare per ogni GB copiato).
+            var buf = new byte[4 + 1 + ChunkSize + FrameCipher.TagSize];
+            using var idle = new IdleTimeout(ct);
             long sent = 0;
             while (true)
             {
                 int n;
-                try { n = await data.ReadAsync(buf.AsMemory(1, ChunkSize), ct).ConfigureAwait(false); }
+                try { n = await data.ReadAsync(buf.AsMemory(4 + 1, ChunkSize), ct).ConfigureAwait(false); }
                 catch (IOException ex)
                 {
                     await WriteFrame(s, cipher, [Failed, .. Encoding.UTF8.GetBytes(ex.Message)], ct).ConfigureAwait(false);
                     return;
                 }
                 if (n == 0) break;
-                buf[0] = Data;
-                await WriteFrame(s, cipher, buf.AsSpan(0, 1 + n).ToArray(), ct).ConfigureAwait(false);
+                await idle.Run(static (t, a) => a.s.WriteAsync(SealChunk(a.cipher, a.buf, a.n), t), (s, cipher, buf, n), "l'altro PC non riceve")
+                    .ConfigureAwait(false);
                 sent += n;
                 var pause = throttleMs(hs.PeerId);
                 if (pause > 0) await Task.Delay(pause, ct).ConfigureAwait(false);
@@ -116,6 +119,15 @@ public static class FileTransfer
             await WriteFrame(s, cipher, [End], ct).ConfigureAwait(false);
             Log.Info($"File inviato a {hs.PeerName} ({sent / 1024} KB)");
         }
+    }
+
+    /// <summary>Completa e cifra sul posto il frame con <paramref name="n"/> byte di dati già in <paramref name="buf"/> dalla posizione 5.</summary>
+    private static ReadOnlyMemory<byte> SealChunk(FrameCipher cipher, byte[] buf, int n)
+    {
+        BinaryPrimitives.WriteUInt32LittleEndian(buf, (uint)(1 + n + FrameCipher.TagSize));
+        buf[4] = Data;
+        cipher.SealInPlace(buf.AsSpan(4, 1 + n), buf.AsSpan(4 + 1 + n, FrameCipher.TagSize));
+        return buf.AsMemory(0, 4 + 1 + n + FrameCipher.TagSize);
     }
 
     private static byte[] Header(byte status, long length, string message)
@@ -212,17 +224,19 @@ public static class FileTransfer
     public sealed class RemoteFile : Stream
     {
         private readonly Stream _net;
-        private readonly BufferedStream _in;
+        private readonly FrameReader _in;
         private readonly FrameCipher _cipher;
-        private byte[] _chunk = [];
-        private int _pos = 1;
+        // Mai rilasciato: una lettura può essere ancora in corso quando si chiude il file, e senza timer armato non trattiene nulla.
+        private readonly IdleTimeout _idle = new(CancellationToken.None);
+        /// <summary>Dati decifrati non ancora consegnati: stanno nel buffer di <see cref="_in"/>, validi fino al frame dopo.</summary>
+        private ReadOnlyMemory<byte> _chunk;
         private long _received;
         private bool _ended;
 
         internal RemoteFile(Stream net, FrameCipher cipher, long length)
         {
             _net = net;
-            _in = new BufferedStream(net, 128 * 1024);
+            _in = new FrameReader(net, 128 * 1024 + 64);
             _cipher = cipher;
             Length = length;
         }
@@ -238,16 +252,18 @@ public static class FileTransfer
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
         {
-            while (_pos >= _chunk.Length)
+            while (_chunk.IsEmpty)
             {
                 if (_ended || buffer.Length == 0) return 0;
-                var frame = _cipher.Open(await ReadFrame(_in, ct).ConfigureAwait(false));
+                Memory<byte> sealedFrame;
+                using (_idle.Link(ct))
+                    sealedFrame = await _idle.Run(static (t, input) => input.ReadAsync(t), _in, "l'altro PC non risponde", ct).ConfigureAwait(false);
+                var frame = _cipher.OpenInPlace(sealedFrame);
                 if (frame.Length == 0) throw new InvalidDataException("Pezzo vuoto");
-                switch (frame[0])
+                switch (frame.Span[0])
                 {
                     case Data:
-                        _chunk = frame;
-                        _pos = 1;
+                        _chunk = frame[1..];
                         break;
                     case End:
                         _ended = true;
@@ -255,12 +271,12 @@ public static class FileTransfer
                         return 0;
                     default:
                         _ended = true;
-                        throw new IOException("errore leggendo il file sull'altro PC: " + Encoding.UTF8.GetString(frame, 1, frame.Length - 1));
+                        throw new IOException("errore leggendo il file sull'altro PC: " + Encoding.UTF8.GetString(frame.Span[1..]));
                 }
             }
-            var n = Math.Min(buffer.Length, _chunk.Length - _pos);
-            _chunk.AsMemory(_pos, n).CopyTo(buffer);
-            _pos += n;
+            var n = Math.Min(buffer.Length, _chunk.Length);
+            _chunk[..n].CopyTo(buffer);
+            _chunk = _chunk[n..];
             _received += n;
             return n;
         }
@@ -285,6 +301,37 @@ public static class FileTransfer
     }
 
     // ───────────────────────────── frame con timeout ─────────────────────────────
+
+    /// <summary>
+    /// Limite di tempo per ogni singola operazione di rete, con un solo timer riarmato per tutto il trasferimento
+    /// invece di uno nuovo per ogni pezzo.
+    /// </summary>
+    private sealed class IdleTimeout(CancellationToken outer) : IDisposable
+    {
+        private readonly CancellationTokenSource _cts = CancellationTokenSource.CreateLinkedTokenSource(outer);
+
+        /// <summary>Finché non si libera il risultato, annullare <paramref name="ct"/> interrompe l'operazione in corso.</summary>
+        public CancellationTokenRegistration Link(CancellationToken ct) =>
+            ct.UnsafeRegister(static c => ((CancellationTokenSource)c!).Cancel(), _cts);
+
+        public async ValueTask<T> Run<TArg, T>(Func<CancellationToken, TArg, ValueTask<T>> op, TArg arg, string error, CancellationToken ct = default)
+        {
+            _cts.CancelAfter(IdleTimeoutMs);
+            try { return await op(_cts.Token, arg).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!outer.IsCancellationRequested && !ct.IsCancellationRequested) { throw new IOException(error); }
+            finally { _cts.CancelAfter(Timeout.Infinite); }
+        }
+
+        public async ValueTask Run<TArg>(Func<CancellationToken, TArg, ValueTask> op, TArg arg, string error)
+        {
+            _cts.CancelAfter(IdleTimeoutMs);
+            try { await op(_cts.Token, arg).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!outer.IsCancellationRequested) { throw new IOException(error); }
+            finally { _cts.CancelAfter(Timeout.Infinite); }
+        }
+
+        public void Dispose() => _cts.Dispose();
+    }
 
     private static async Task<byte[]> ReadFrame(Stream s, CancellationToken ct)
     {

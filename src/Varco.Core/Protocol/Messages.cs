@@ -1,4 +1,5 @@
-﻿using System.Text;
+﻿using System.Buffers.Binary;
+using System.Text;
 using System.Text.Json;
 using Varco.Core.Input;
 
@@ -278,14 +279,69 @@ public static class MessageCodec
 {
     private static readonly JsonSerializerOptions Json = new();
 
+    /// <summary>
+    /// I messaggi piccoli e frequenti (mouse, tastiera, ping: fino a centinaia al secondo, anche mille con i mouse da gioco)
+    /// scritti direttamente, senza stream né writer. Stesso formato di <see cref="Encode"/>; null = non è uno di questi.
+    /// </summary>
+    private static byte[]? EncodeSmall(Message m)
+    {
+        byte[] b;
+        switch (m)
+        {
+            case MouseMove mm:
+                b = new byte[9];
+                b[0] = (byte)MsgType.MouseMove;
+                BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(1), mm.Dx);
+                BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(5), mm.Dy);
+                return b;
+            case Ping p: return Stamp(MsgType.Ping, p.Timestamp);
+            case Pong p: return Stamp(MsgType.Pong, p.Timestamp);
+            case MouseButtonMsg mb: return [(byte)MsgType.MouseButton, (byte)mb.Button, mb.Down ? (byte)1 : (byte)0];
+            case MouseWheel wh:
+                b = new byte[6];
+                b[0] = (byte)MsgType.MouseWheel;
+                BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(1), wh.Delta);
+                b[5] = wh.Horizontal ? (byte)1 : (byte)0;
+                return b;
+            case KeyMsg k:
+                b = new byte[6];
+                b[0] = (byte)MsgType.Key;
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(1), k.Vk);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(3), k.Scan);
+                b[5] = (byte)k.Flags;
+                return b;
+            default: return null;
+        }
+
+        static byte[] Stamp(MsgType type, long timestamp)
+        {
+            var b = new byte[9];
+            b[0] = (byte)type;
+            BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(1), timestamp);
+            return b;
+        }
+    }
+
+    /// <summary>Lunghezza dell'intestazione di un <see cref="ClipChunk"/>: dopo ci sono solo i dati.</summary>
+    internal const int ClipChunkHeader = 1 + 4 + 4 + 4 + 4;
+
+    /// <summary>Intestazione di un <see cref="ClipChunk"/>, per inviarlo senza ricopiarne i dati. Stesso formato di <see cref="Encode"/>.</summary>
+    internal static void WriteClipChunkHeader(Span<byte> b, ClipChunk c)
+    {
+        b[0] = (byte)MsgType.ClipChunk;
+        BinaryPrimitives.WriteUInt32LittleEndian(b[1..], c.ClipId);
+        BinaryPrimitives.WriteInt32LittleEndian(b[5..], c.Total);
+        BinaryPrimitives.WriteInt32LittleEndian(b[9..], c.Offset);
+        BinaryPrimitives.WriteInt32LittleEndian(b[13..], c.Data.Length);
+    }
+
     public static byte[] Encode(Message m)
     {
+        if (EncodeSmall(m) is { } small) return small;
         using var ms = new MemoryStream(16);
         using var w = new BinaryWriter(ms, Encoding.UTF8);
         switch (m)
         {
-            case Ping p: w.Write((byte)MsgType.Ping); w.Write(p.Timestamp); break;
-            case Pong p: w.Write((byte)MsgType.Pong); w.Write(p.Timestamp); break;
             case LayoutMsg l:
                 w.Write((byte)MsgType.Layout);
                 w.Write(JsonSerializer.Serialize(l.Layout, Json));
@@ -297,10 +353,6 @@ public static class MessageCodec
                 w.Write((byte)MsgType.ClipChunk); w.Write(c.ClipId); w.Write(c.Total); w.Write(c.Offset);
                 w.Write(c.Data.Length); w.Write(c.Data);
                 break;
-            case MouseMove mm: w.Write((byte)MsgType.MouseMove); w.Write(mm.Dx); w.Write(mm.Dy); break;
-            case MouseButtonMsg b: w.Write((byte)MsgType.MouseButton); w.Write((byte)b.Button); w.Write(b.Down); break;
-            case MouseWheel wh: w.Write((byte)MsgType.MouseWheel); w.Write(wh.Delta); w.Write(wh.Horizontal); break;
-            case KeyMsg k: w.Write((byte)MsgType.Key); w.Write(k.Vk); w.Write(k.Scan); w.Write((byte)k.Flags); break;
             case Enter e: w.Write((byte)MsgType.Enter); w.Write((byte)e.From); w.Write(e.Ratio); break;
             case EdgeHit e: w.Write((byte)MsgType.EdgeHit); w.Write((byte)e.Edge); w.Write(e.Ratio); break;
             case Leave: w.Write((byte)MsgType.Leave); break;
@@ -343,9 +395,16 @@ public static class MessageCodec
     }
 
     /// <summary>Decodifica; restituisce null per tipi sconosciuti (compatibilità con versioni future).</summary>
-    public static Message? Decode(byte[] data)
+    public static Message? Decode(byte[] data) => Decode((ReadOnlyMemory<byte>)data);
+
+    /// <summary>Come <see cref="Decode(byte[])"/>. Il messaggio non conserva riferimenti a <paramref name="data"/>, che si può riusare.</summary>
+    public static Message? Decode(ReadOnlyMemory<byte> data)
     {
-        using var r = new BinaryReader(new MemoryStream(data), Encoding.UTF8);
+        if (DecodeSmall(data.Span) is { } small) return small;
+        var stream = System.Runtime.InteropServices.MemoryMarshal.TryGetArray(data, out var a)
+            ? new MemoryStream(a.Array!, a.Offset, a.Count, writable: false)
+            : new MemoryStream(data.ToArray());
+        using var r = new BinaryReader(stream, Encoding.UTF8);
         var type = (MsgType)r.ReadByte();
         return type switch
         {
@@ -380,6 +439,27 @@ public static class MessageCodec
             MsgType.RelayOpen => new RelayOpen(new Guid(r.ReadBytes(16)), new Guid(r.ReadBytes(16)), r.ReadBoolean()),
             MsgType.RelayData => new RelayData(new Guid(r.ReadBytes(16)), ReadBlob(r)),
             MsgType.RelayClose => new RelayClose(new Guid(r.ReadBytes(16))),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// I messaggi di <see cref="EncodeSmall"/>, letti senza stream. Null = altro tipo, oppure messaggio troncato
+    /// (lo segnala la decodifica normale). Byte in più in coda sono ammessi: campi di versioni future.
+    /// </summary>
+    private static Message? DecodeSmall(ReadOnlySpan<byte> b)
+    {
+        if (b.Length < 3) return null;
+        return (MsgType)b[0] switch
+        {
+            MsgType.MouseMove when b.Length >= 9 =>
+                new MouseMove(BinaryPrimitives.ReadInt32LittleEndian(b[1..]), BinaryPrimitives.ReadInt32LittleEndian(b[5..])),
+            MsgType.Ping when b.Length >= 9 => new Ping(BinaryPrimitives.ReadInt64LittleEndian(b[1..])),
+            MsgType.Pong when b.Length >= 9 => new Pong(BinaryPrimitives.ReadInt64LittleEndian(b[1..])),
+            MsgType.MouseButton => new MouseButtonMsg((MouseButton)b[1], b[2] != 0),
+            MsgType.MouseWheel when b.Length >= 6 => new MouseWheel(BinaryPrimitives.ReadInt32LittleEndian(b[1..]), b[5] != 0),
+            MsgType.Key when b.Length >= 6 =>
+                new KeyMsg(BinaryPrimitives.ReadUInt16LittleEndian(b[1..]), BinaryPrimitives.ReadUInt16LittleEndian(b[3..]), (KeyFlags)b[5]),
             _ => null,
         };
     }
