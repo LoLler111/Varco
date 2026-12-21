@@ -4,8 +4,9 @@ namespace Varco.Core.Net;
 /// Quanti byte voluminosi (appunti) possono essere in viaggio su una connessione, cioè inviati e non ancora confermati.
 ///
 /// Mandare i pezzi dopo i messaggi normali non basta: una volta consegnati al sistema operativo non si possono più
-/// scavalcare, e il buffer di invio TCP ne accetta parecchi megabyte. Su un Wi-Fi da 4 MB/s, copiando un'immagine
-/// grande, i movimenti del mouse aspettavano dietro quasi due secondi di dati. Qui se ne tengono in viaggio pochi:
+/// scavalcare. Con una rete da 4 MB/s, copiando un'immagine grande, i movimenti del mouse aspettavano dietro 60 ms di
+/// dati su Windows e quasi due secondi su Linux, che allarga molto di più il buffer di invio. Qui se ne tengono in
+/// viaggio pochi:
 ///  • mouse in uso: si parte da <see cref="Min"/> e si cresce solo finché il ritardo aggiunto resta piccolo,
 ///    quindi un cavo veloce o una VPN lontana si sfruttano comunque;
 ///  • mouse fermo: almeno <see cref="Idle"/>, abbastanza per saturare una rete locale.
