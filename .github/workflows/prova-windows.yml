@@ -18,7 +18,9 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - run: dotnet build Varco.slnx -c Release
-      - run: dotnet test Varco.slnx -c Release --no-build
+      # Tre volte: un test che dipende dai tempi si vede solo ripetendolo.
+      - shell: pwsh
+        run: foreach ($i in 1..3) { dotnet test Varco.slnx -c Release --no-build; if ($LASTEXITCODE) { $bad = 1 } }; exit [int]$bad
 
   prova:
     runs-on: windows-latest
