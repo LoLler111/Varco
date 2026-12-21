@@ -466,12 +466,17 @@ public class LogWriterTests : IDisposable
     [Fact]
     public async Task Lines_written_while_the_file_is_locked_are_not_lost()
     {
-        var locked = new FileStream(LogPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
         var log = new LogWriter(LogPath);
-        log.Add("prima", console: false);
-        await Task.Delay(30); // la scrittura è già partita e trova il file occupato
-        log.Add("seconda", console: false);
-        locked.Dispose();
+        using (new FileStream(LogPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+        {
+            log.Add("prima", console: false);
+            log.Flush(); // rinuncia dopo qualche tentativo, ma la riga resta in attesa
+            log.Add("seconda", console: false);
+            log.Flush();
+        }
+        // Arrivano da sole, senza che qualcuno scriva altro.
+        var until = Environment.TickCount64 + 10_000;
+        while (new FileInfo(LogPath).Length == 0 && Environment.TickCount64 < until) await Task.Delay(50);
         log.Flush();
         Assert.Equal(["prima", "seconda"], File.ReadAllLines(LogPath));
     }

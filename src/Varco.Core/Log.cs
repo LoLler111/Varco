@@ -82,6 +82,10 @@ internal sealed class LogWriter(string? path)
     private List<(string Line, bool Console)> _queue = [];
     private bool _scheduled;
     private int _dropped;
+    /// <summary>Testo che il file, occupato da un altro programma, non ha ancora accettato (protetto da <see cref="_fileGate"/>).</summary>
+    private string _unwritten = "";
+    private bool _retryScheduled;
+    private const int MaxUnwritten = 1024 * 1024;
 
     public bool HasFile => path is not null;
 
@@ -102,6 +106,10 @@ internal sealed class LogWriter(string? path)
     {
         lock (_fileGate)
         {
+            // Righe rimaste indietro e nessuna nuova: si riprova con quelle.
+            bool idle;
+            lock (_queueGate) idle = _queue.Count == 0;
+            if (idle && _unwritten.Length > 0) Append("");
             while (true)
             {
                 List<(string Line, bool Console)> batch;
@@ -139,17 +147,36 @@ internal sealed class LogWriter(string? path)
         }
         catch { }
 
-        for (var attempt = 0; ; attempt++)
+        Append(text.ToString());
+    }
+
+    /// <summary>
+    /// Aggiunge al file ciò che era rimasto indietro e poi <paramref name="text"/>. Se un altro programma tiene il file
+    /// occupato (antivirus, backup) non si perde nulla: resta in memoria e si riprova.
+    /// </summary>
+    private void Append(string text)
+    {
+        text = _unwritten + text;
+        _unwritten = "";
+        for (var attempt = 0; attempt < 5; attempt++)
         {
+            if (attempt > 0) Thread.Sleep(20);
             try
             {
-                File.AppendAllText(path, text.ToString(), Encoding.UTF8);
+                File.AppendAllText(path!, text, Encoding.UTF8);
                 return;
             }
-            catch (Exception ex) when (ex is IOException and not DirectoryNotFoundException && attempt < 5)
-            {
-                Thread.Sleep(20); // file bloccato per un attimo (antivirus, backup)
-            }
+            catch (IOException ex) when (ex is not DirectoryNotFoundException) { }
+            catch { return; } // cartella tolta o permessi: aspettare non serve
         }
+        // Se resta occupato a lungo si tengono le righe più recenti.
+        _unwritten = text.Length <= MaxUnwritten ? text : text[^MaxUnwritten..];
+        if (_retryScheduled) return;
+        _retryScheduled = true;
+        _ = Task.Delay(1000).ContinueWith(_ =>
+        {
+            lock (_fileGate) _retryScheduled = false;
+            Flush();
+        }, TaskScheduler.Default);
     }
 }
