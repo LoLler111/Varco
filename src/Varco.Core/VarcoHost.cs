@@ -107,11 +107,19 @@ public sealed partial class VarcoHost : IAsyncDisposable
 
     public Task StartAsync() => RestartNetworkAsync();
 
-    public async Task RestartNetworkAsync()
+    /// <summary>Attesa prima di riprovare ad aprire le porte. Più corta nei test.</summary>
+    internal int NetworkRetryMs { get; set; } = 5000;
+    private volatile bool _disposed;
+
+    public Task RestartNetworkAsync() => RestartNetworkAsync(onlyIfDown: false);
+
+    /// <param name="onlyIfDown">Nuovo tentativo dopo una porta occupata: se intanto la rete è ripartita non la si tocca.</param>
+    private async Task RestartNetworkAsync(bool onlyIfDown)
     {
         await _netGate.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (_disposed || (onlyIfDown && _node is not null)) return;
             if (_node is not null)
             {
                 _net.Node = null;
@@ -153,8 +161,8 @@ public sealed partial class VarcoHost : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                Log.Error($"Impossibile aprire la porta {opts.TcpPort}/{opts.DiscoveryPort}, riprovo tra 5 s", ex);
-                _ = Task.Delay(5000).ContinueWith(_ => RestartNetworkAsync(), TaskScheduler.Default);
+                Log.Error($"Impossibile aprire la porta {opts.TcpPort}/{opts.DiscoveryPort}, riprovo tra {NetworkRetryMs / 1000.0:0.#} s", ex);
+                _ = Task.Delay(NetworkRetryMs).ContinueWith(_ => RestartNetworkAsync(onlyIfDown: true), TaskScheduler.Default);
                 return;
             }
 
@@ -674,8 +682,15 @@ public sealed partial class VarcoHost : IAsyncDisposable
         Audio.Dispose();
         await _desktopWatch.DisposeAsync().ConfigureAwait(false);
         await _activityWatch.DisposeAsync().ConfigureAwait(false);
-        _net.Node = null;
-        if (_node is not null) await _node.DisposeAsync().ConfigureAwait(false);
+        _disposed = true;
+        // Aspetta un riavvio della rete in corso: altrimenti il nodo che sta nascendo resterebbe aperto.
+        await _netGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _net.Node = null;
+            if (_node is not null) await _node.DisposeAsync().ConfigureAwait(false);
+        }
+        finally { _netGate.Release(); }
         _store.SaveNow();
     }
 

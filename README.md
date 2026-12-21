@@ -159,6 +159,7 @@ Varco.exe --uninstall  → disinstallazione
 | Il router non inoltra i broadcast tra cavo e Wi-Fi | Ogni 30 s (e dopo un cambio di rete) Varco annuncia sé stesso in unicast a ogni indirizzo della sottorete, e chi riceve un annuncio risponde direttamente. Basta che passi in una direzione. |
 | Due PC non si raggiungono proprio, nemmeno in unicast | Se tutti e due sono collegati a un terzo PC del gruppo, dopo 8 s si collegano tramite lui (vedi sotto). Il collegamento diretto si continua a cercare e appena riesce sostituisce l'inoltro. |
 | Tasti incastrati quando cade la connessione | Il PC comandato rilascia tutti i tasti e i pulsanti premuti. Il cursore torna sul PC fisico. |
+| Una porta occupata o il DNS non pronto all'avvio lasciano fuori un PC | Se le porte sono occupate si liberano quelle già aperte e si riprova ogni 5 s. Gli indirizzi manuali scritti come nome si traducono in sottofondo e si ritentano finché il DNS risponde. |
 
 ### Inoltro tramite un altro PC
 - Ogni PC manda ai PC collegati direttamente l'elenco dei suoi collegamenti diretti (`PeerList`): così A sa che C, che non vede, è collegato a B.
@@ -175,6 +176,7 @@ Varco.exe --uninstall  → disinstallazione
 - **Compatibilità:** ogni PC annuncia le proprie funzioni con un messaggio `Capabilities` appena connesso. Le versioni fino alla 0.4.0 non lo mandano, e quindi non ricevono appunti. Ignorano comunque i messaggi che non conoscono.
 - **Niente rimbalzi:** le scritture fatte da Varco non vengono rimandate indietro. Un'impronta SHA-256 evita di rispedire un contenuto appena ricevuto.
 - **Chi invia:** non manda gli appunti un PC che sta comandando un altro. In quel momento le copie locali arrivano da programmi, non dall'utente.
+- **Prima il mouse:** i pezzi di appunti partono dopo i messaggi di mouse e tastiera, e in viaggio ce ne sono pochi alla volta: ognuno è seguito da un `Ping`, e il prossimo parte quando torna il `Pong`. Mentre si usa il mouse si parte da 64 KB e si cresce solo finché la latenza resta bassa, altrimenti un'immagine grande riempirebbe i buffer di rete e il cursore resterebbe indietro anche di secondi. Tutte le versioni rispondono ai `Ping`, quindi funziona anche verso i PC non aggiornati.
 - **Memoria:** gli appunti si leggono solo se c'è almeno un PC collegato che li riceve. Con la connessione disattivata o senza PC collegati una copia non costa nulla: prima un'immagine copiata (uno screenshot in 4K sono 33 MB, e diventavano più di 100 fra lettura e preparazione) restava nella memoria dell'agent anche per ore, perché il GC di .NET libera i blocchi grandi solo quando il processo torna ad allocare. Dopo appunti grandi (oltre 8 MB, inviati o ricevuti) l'agent fa una raccolta completa e restituisce la memoria al sistema.
 - **Privacy:** si rispettano i formati `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore` e `CanUploadToCloudClipboard = 0`, usati dai gestori di password.
 
@@ -211,7 +213,7 @@ Se il pulsante viene rilasciato prima che il trascinamento parta, o se la connes
 - **Handshake:** ECDH P-256 effimero, chiavi derivate con HKDF usando la chiave di gruppo come salt, conferma reciproca con HMAC. Garantisce forward secrecy.
 - **Traffico:** cifrato con AES-256-GCM, contatore come nonce, una chiave per direzione.
 - **Beacon UDP:** quelli del gruppo sono firmati con HMAC e gli estranei li ignorano. Esiste anche un annuncio pubblico (ID, nome, porta), che serve solo a far comparire il PC nella lista *PC trovati*.
-- **Configurazione:** `%ProgramData%\Varco\config.json`, con ACL ristretta a SYSTEM e amministratori.
+- **Configurazione:** `%ProgramData%\Varco\config.json`, con ACL ristretta a SYSTEM e amministratori. Contiene l'identità del PC e la chiave di gruppo, quindi a ogni salvataggio se ne scrive anche una copia con gli stessi permessi (`config.json.bak`): se il file risulta illeggibile, per esempio dopo un'interruzione di corrente, si riparte da quella e l'originale resta in `config.json.guasto`.
 - **Aggiornamenti:** ogni release contiene `Varco.exe` e `Varco.exe.sig`. Il `.sig` riporta versione, SHA-256 e dimensione dell'exe ed è firmato con ECDSA P-256. La chiave pubblica è dentro Varco. La privata sta sul PC di chi pubblica e, se si pubblica da GitHub, in un secret dell'environment `release`, che si usa solo con l'approvazione del proprietario. L'agent (SYSTEM) scarica in `%ProgramData%\Varco\updates`, una cartella accessibile solo a SYSTEM e amministratori, ricontrolla firma e hash subito prima di avviare `Varco.exe --install --update` e non accetta mai versioni uguali o più vecchie. Un exe non firmato con quella chiave non viene installato, nemmeno se qualcuno riesce a caricarlo nella pagina delle release.
 
 ### Come avviene un aggiornamento
