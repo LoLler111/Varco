@@ -19,6 +19,7 @@ public static class Diagnostics
 
     public static byte[] ExportLogs(ConfigStore store, StatusDto status)
     {
+        Log.Flush(); // le ultime righe possono essere ancora in coda
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {

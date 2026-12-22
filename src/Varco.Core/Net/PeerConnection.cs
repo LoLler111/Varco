@@ -20,7 +20,10 @@ public sealed class PeerConnection : IAsyncDisposable
     private readonly FrameCipher _cipher;
     private readonly Channel<byte[]> _outbox = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
     // Dati voluminosi (appunti): un pezzo per scrittura, dopo i messaggi normali, così un'immagine copiata non rallenta il mouse.
-    private readonly System.Collections.Concurrent.ConcurrentQueue<byte[]> _bulk = new();
+    // In coda ci sono i messaggi, codificati solo al momento dell'invio: con tre PC collegati i dati restano in memoria una volta sola.
+    private readonly System.Collections.Concurrent.ConcurrentQueue<ClipChunk> _bulk = new();
+    /// <summary>Quanti dati voluminosi possono essere in viaggio (vedi <see cref="BulkWindow"/>).</summary>
+    private readonly BulkWindow _window = new();
     /// <summary>Segnaposto nell'outbox: "c'è qualcosa in <see cref="_bulk"/>". Mai inviato.</summary>
     private static readonly byte[] BulkReady = new byte[0];
     // Audio verso il PC centrale: solo gli ultimi pacchetti. Se la rete si blocca, alla ripresa partono quelli recenti
@@ -130,7 +133,7 @@ public sealed class PeerConnection : IAsyncDisposable
         {
             // Il primo pezzo di nuovi appunti rende inutile il resto di quelli vecchi ancora in coda.
             if (chunk.Offset == 0) _bulk.Clear();
-            _bulk.Enqueue(MessageCodec.Encode(m));
+            _bulk.Enqueue(chunk);
             _outbox.Writer.TryWrite(BulkReady);
             return;
         }
@@ -147,6 +150,23 @@ public sealed class PeerConnection : IAsyncDisposable
     private static bool IsInput(Message m) => m is MouseMove or MouseButtonMsg or MouseWheel or KeyMsg or Enter;
 
     internal bool InputActive => Environment.TickCount64 - Volatile.Read(ref _lastInput) < ActiveWindowMs;
+
+    /// <summary>
+    /// Il mouse è in uso su questo collegamento o su quello che lo trasporta: i dati voluminosi lasciano libera la rete.
+    /// </summary>
+    private bool PointerNeedsRoom => InputActive || Via is { InputActive: true };
+
+    private void OnPong(long timestamp)
+    {
+        var ms = (Stopwatch.GetTimestamp() - timestamp) * 1000.0 / Stopwatch.Frequency;
+        if (!_window.Acknowledge(timestamp, ms))
+        {
+            _window.ObserveRtt(ms);
+            RecordRtt(ms);
+        }
+        // Un pezzo è arrivato: c'è posto per il prossimo.
+        else if (!_bulk.IsEmpty) _outbox.Writer.TryWrite(BulkReady);
+    }
 
     private void RecordRtt(double ms)
     {
@@ -198,19 +218,18 @@ public sealed class PeerConnection : IAsyncDisposable
     {
         try
         {
-            // Bufferizzato: intestazione e contenuto di un frame (e i frame arrivati insieme sul Wi-Fi) con una sola lettura dal socket.
             // Dopo l'handshake nessuno legge più direttamente da _stream, quindi non si perdono byte.
-            var input = new BufferedStream(_stream, 16 * 1024);
+            var input = new FrameReader(_stream, 64 * 1024);
             while (!_cts.IsCancellationRequested)
             {
-                var frame = await Framing.ReadFrameAsync(input, _cts.Token).ConfigureAwait(false);
+                var frame = await input.ReadAsync(_cts.Token).ConfigureAwait(false);
                 Volatile.Write(ref _lastReceived, Environment.TickCount64);
-                var msg = MessageCodec.Decode(_cipher.Open(frame));
+                var msg = MessageCodec.Decode(_cipher.OpenInPlace(frame));
                 switch (msg)
                 {
                     case null: break;
                     case Ping p: Send(new Pong(p.Timestamp)); break;
-                    case Pong p: RecordRtt((Stopwatch.GetTimestamp() - p.Timestamp) * 1000.0 / Stopwatch.Frequency); break;
+                    case Pong p: OnPong(p.Timestamp); break;
                     default:
                         if (IsInput(msg)) Volatile.Write(ref _lastInput, Environment.TickCount64);
                         try { MessageReceived?.Invoke(this, msg); }
@@ -236,20 +255,20 @@ public sealed class PeerConnection : IAsyncDisposable
             while (await reader.WaitToReadAsync(_cts.Token).ConfigureAwait(false))
             {
                 batch.ResetWrittenCount();
-                var bulkPending = false;
                 while (batch.WrittenCount < 64 * 1024 && reader.TryRead(out var plain))
                 {
-                    if (ReferenceEquals(plain, BulkReady)) bulkPending = true;
-                    else if (ReferenceEquals(plain, AudioReady))
+                    if (ReferenceEquals(plain, BulkReady)) continue;
+                    if (ReferenceEquals(plain, AudioReady))
                     {
-                        while (_audio.TryDequeue(out var sound)) Framing.AppendFrame(batch, _cipher.Seal(sound));
+                        while (_audio.TryDequeue(out var sound)) Framing.AppendSealed(batch, _cipher, sound);
                     }
-                    else Framing.AppendFrame(batch, _cipher.Seal(plain));
+                    else Framing.AppendSealed(batch, _cipher, plain);
                 }
-                // Al massimo un pezzo voluminoso per scrittura; se ne restano, ci si risveglia per il prossimo.
-                if ((bulkPending || !_bulk.IsEmpty) && _bulk.TryDequeue(out var big))
+                // Al massimo un pezzo voluminoso per scrittura, e solo se la rete ha già consegnato quelli prima: altrimenti
+                // ci risveglia la conferma. Se ne restano, ci si risveglia per il prossimo.
+                if (!_bulk.IsEmpty && _window.HasRoom(PointerNeedsRoom) && _bulk.TryDequeue(out var chunk))
                 {
-                    Framing.AppendFrame(batch, _cipher.Seal(big));
+                    AppendChunk(batch, chunk);
                     if (!_bulk.IsEmpty) _outbox.Writer.TryWrite(BulkReady);
                 }
                 if (batch.WrittenCount == 0) continue;
@@ -261,6 +280,16 @@ public sealed class PeerConnection : IAsyncDisposable
         {
             Close($"scrittura: {ex.GetType().Name}");
         }
+    }
+
+    /// <summary>Un pezzo di appunti seguito da un ping: il pong dice che è arrivato (tutte le versioni rispondono ai ping).</summary>
+    private void AppendChunk(System.Buffers.ArrayBufferWriter<byte> batch, ClipChunk chunk)
+    {
+        Span<byte> header = stackalloc byte[MessageCodec.ClipChunkHeader];
+        MessageCodec.WriteClipChunkHeader(header, chunk);
+        Framing.AppendSealed(batch, _cipher, header, chunk.Data);
+        var mark = _window.Sent(chunk.Data.Length, Stopwatch.GetTimestamp());
+        Framing.AppendSealed(batch, _cipher, MessageCodec.Encode(new Ping(mark)));
     }
 
     private async Task HeartbeatLoop()

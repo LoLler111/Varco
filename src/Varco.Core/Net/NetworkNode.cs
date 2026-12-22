@@ -83,6 +83,8 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
     private readonly object _gate = new();
     private readonly Dictionary<Guid, PeerConnection> _conns = new();
     private readonly Dictionary<string, PeerSlot> _slots = new();
+    /// <summary>Prefisso delle chiavi di <see cref="_slots"/> per gli indirizzi manuali (gli altri slot hanno l'ID del PC).</summary>
+    private const string ManualKey = "addr:";
     private readonly Dictionary<Guid, long> _lastReply = new();
     private bool _started;
 
@@ -121,7 +123,8 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
     {
         _opt = options;
         _listener = OpenListener(options.TcpPort);
-        _listener.Listen(16);
+        try { _listener.Listen(16); }
+        catch { _listener.Dispose(); throw; }
         ListenPort = ((IPEndPoint)_listener.LocalEndPoint!).Port;
         Me = new LocalIdentity(id, name, ListenPort, groupKey)
         {
@@ -137,20 +140,29 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
         }
         foreach (var a in options.ManualAddresses)
         {
-            if (!TryParseEndpoint(a, options.TcpPort == 0 ? 47800 : options.TcpPort, out var ep)) continue;
-            if (IsOwnEndpoint(ep))
-            {
-                Log.Info($"Indirizzo manuale {a} ignorato: è questo PC");
-                continue;
-            }
             var slot = new PeerSlot(null, a);
-            slot.AddEndpoint(ep, front: true);
-            _slots["addr:" + a] = slot;
+            if (TryParseLiteral(a, ListenPortFor(a), out var ep))
+            {
+                if (IsOwnEndpoint(ep))
+                {
+                    Log.Info($"Indirizzo manuale {a} ignorato: è questo PC");
+                    continue;
+                }
+                slot.AddEndpoint(ep, front: true);
+            }
+            // Un nome, non un indirizzo: lo risolve SlotLoop, che può aspettare e riprovare. All'avvio di Windows il DNS
+            // spesso non risponde ancora, e un nome saltato qui resterebbe saltato fino al riavvio.
+            else if (TrySplitHost(a, ListenPortFor(a), out var host, out var port)) slot.Host = (host, port);
+            else continue;
+            _slots[ManualKey + a] = slot;
         }
 
         if (options.DiscoveryPort > 0)
         {
-            _discovery = new Discovery(Me, options.DiscoveryPort, ManualDiscoveryTargets);
+            // Se la porta UDP è occupata il nodo non nasce: quella TCP va liberata subito, altrimenti anche i tentativi
+            // successivi la troverebbero occupata (da noi stessi).
+            try { _discovery = new Discovery(Me, options.DiscoveryPort, ManualDiscoveryTargets); }
+            catch { _listener.Dispose(); throw; }
             _discovery.PeerSeen += OnPeerSeen;
             _discovery.Announced += (id, name, ep, same) => Announced?.Invoke(id, name, ep, same);
             _discovery.CallbackRequested += (id, ep, token) => CallbackRequested?.Invoke(id, ep, token);
@@ -412,11 +424,14 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
 
     private async Task HandleIncoming(Socket s)
     {
-        ConfigureSocket(s);
-        var remote = s.RemoteEndPoint?.ToString();
-        var stream = new NetworkStream(s, ownsSocket: true);
+        string? remote = null;
+        NetworkStream? stream = null;
         try
         {
+            // Dentro il try: se l'altro PC ha già chiuso, anche queste possono fallire e il socket va liberato.
+            ConfigureSocket(s);
+            remote = s.RemoteEndPoint?.ToString();
+            stream = new NetworkStream(s, ownsSocket: true);
             using var t = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
             t.CancelAfter(_opt.HandshakeTimeoutMs);
             var first = await Framing.ReadFrameAsync(stream, t.Token).ConfigureAwait(false);
@@ -452,7 +467,8 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
         catch (Exception ex)
         {
             Log.Debug($"Handshake in ingresso da {remote} fallito: {ex.Message}");
-            await stream.DisposeAsync().ConfigureAwait(false);
+            if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false);
+            else s.Dispose();
         }
     }
 
@@ -467,6 +483,10 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
         public Guid? Id { get; } = id;
         /// <summary>Per gli slot "indirizzo manuale": l'ID scoperto dopo il primo handshake.</summary>
         public Guid? ResolvedId { get; set; }
+        /// <summary>Indirizzo manuale scritto come nome: si risolve quando serve, null = è già un indirizzo IP.</summary>
+        public (string Name, int Port)? Host { get; set; }
+        /// <summary>Quando ritradurre <see cref="Host"/> (TickCount64): l'indirizzo dietro a un nome può cambiare.</summary>
+        public long NextResolveAt { get; set; }
         public string Name { get; set; } = name;
         public bool Connecting { get; set; }
         public string? LastError { get; set; }
@@ -568,38 +588,99 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
         var ct = _cts.Token;
         while (!ct.IsCancellationRequested)
         {
-            var target = slot.Id ?? slot.ResolvedId;
-            if (target is Guid id && (IsDirectlyConnected(id) || (slot.Id is null && HasIdSlot(id))))
+            try
             {
-                // Connesso (o uno slot dedicato gestisce già quel PC): aspetto un segnale. Se il collegamento passa da
-                // un altro PC si continua a cercare quello diretto, che appena riesce lo sostituisce.
-                await slot.WaitAsync(2000, ct).ConfigureAwait(false);
-                continue;
+                if (!await SlotStep(slot, ct).ConfigureAwait(false)) return;
             }
-
-            var eps = slot.Endpoints();
-            if (eps.Count == 0)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                await slot.WaitAsync(5000, ct).ConfigureAwait(false);
-                continue;
+                // Questo ciclo è l'unico che ricollega quel PC: un errore imprevisto non deve fermarlo per sempre.
+                slot.Connecting = false;
+                Log.Error($"Riconnessione a {slot.Name}", ex);
+                await slot.WaitAsync(_opt.BackoffMaxMs, ct).ConfigureAwait(false);
             }
-
-            slot.Connecting = true;
-            var conn = await TryConnectAny(slot, eps, ct).ConfigureAwait(false);
-            slot.Connecting = false;
-
-            if (conn is not null)
-            {
-                slot.LastError = null;
-                slot.BackoffMs = _opt.BackoffMinMs;
-                if (slot.Id is null) slot.ResolvedId = conn.PeerId;
-                Register(conn, conn.RemoteEndPoint, slot);
-                continue;
-            }
-
-            await slot.WaitAsync(slot.BackoffMs, ct).ConfigureAwait(false);
-            slot.BackoffMs = Math.Min(slot.BackoffMs * 2, _opt.BackoffMaxMs);
+            catch { return; }
         }
+    }
+
+    /// <summary>Un giro di <see cref="SlotLoop"/>. False = questo slot non serve più.</summary>
+    private async Task<bool> SlotStep(PeerSlot slot, CancellationToken ct)
+    {
+        var target = slot.Id ?? slot.ResolvedId;
+        if (target is Guid id && (IsDirectlyConnected(id) || (slot.Id is null && HasIdSlot(id))))
+        {
+            // Connesso (o uno slot dedicato gestisce già quel PC): aspetto un segnale. Se il collegamento passa da
+            // un altro PC si continua a cercare quello diretto, che appena riesce lo sostituisce.
+            await slot.WaitAsync(2000, ct).ConfigureAwait(false);
+            return true;
+        }
+
+        if (slot.Host is { } host && !await ResolveHost(slot, host, ct).ConfigureAwait(false)) return false;
+
+        var eps = slot.Endpoints();
+        if (eps.Count == 0)
+        {
+            await slot.WaitAsync(Math.Min(5000, _opt.BackoffMaxMs), ct).ConfigureAwait(false);
+            return true;
+        }
+
+        slot.Connecting = true;
+        var conn = await TryConnectAny(slot, eps, ct).ConfigureAwait(false);
+        slot.Connecting = false;
+
+        if (conn is not null)
+        {
+            slot.LastError = null;
+            slot.BackoffMs = _opt.BackoffMinMs;
+            if (slot.Id is null) slot.ResolvedId = conn.PeerId;
+            Register(conn, conn.RemoteEndPoint, slot);
+            return true;
+        }
+
+        await slot.WaitAsync(slot.BackoffMs, ct).ConfigureAwait(false);
+        slot.BackoffMs = Math.Min(slot.BackoffMs * 2, _opt.BackoffMaxMs);
+        return true;
+    }
+
+    /// <summary>
+    /// Traduce il nome di un indirizzo manuale: subito, poi ogni 30 s finché quel PC non è collegato (ogni giro se il DNS
+    /// non risponde). False = il nome porta a questo PC, lo slot si toglie.
+    /// </summary>
+    private async Task<bool> ResolveHost(PeerSlot slot, (string Name, int Port) host, CancellationToken ct)
+    {
+        if (Environment.TickCount64 < slot.NextResolveAt) return true;
+        IPAddress? address = null;
+        try
+        {
+            using var t = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            t.CancelAfter(5000);
+            var found = await Dns.GetHostAddressesAsync(host.Name, AddressFamily.InterNetwork, t.Token).ConfigureAwait(false);
+            address = found.FirstOrDefault();
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { Log.Debug($"Nome {host.Name} non trovato: {ex.Message}"); }
+
+        if (address is null)
+        {
+            // Con un indirizzo ancora valido non si perde tempo a ogni giro ad aspettare un DNS che non risponde.
+            if (slot.Endpoints().Count > 0) slot.NextResolveAt = Environment.TickCount64 + 30_000;
+            const string unknown = "nome non trovato";
+            if (slot.LastError != unknown && slot.Endpoints().Count == 0)
+            {
+                slot.LastError = unknown;
+                Log.Info($"Indirizzo manuale {slot.Name}: nome non trovato, continuo a provare");
+            }
+            return true;
+        }
+        slot.NextResolveAt = Environment.TickCount64 + 30_000;
+        var ep = new IPEndPoint(address, host.Port);
+        if (IsOwnEndpoint(ep))
+        {
+            Log.Info($"Indirizzo manuale {slot.Name} ignorato: è questo PC");
+            lock (_gate) _slots.Remove(ManualKey + slot.Name);
+            return false;
+        }
+        slot.AddEndpoint(ep, front: true);
+        return true;
     }
 
     private bool HasIdSlot(Guid id)
@@ -653,11 +734,12 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
     /// <returns>La connessione, oppure null e se il PC ha risposto ma ha rifiutato l'handshake.</returns>
     private async Task<(PeerConnection?, bool Rejected)> ConnectOne(PeerSlot slot, IPEndPoint ep, LocalIdentity me, CancellationToken ct)
     {
-        var s = new Socket(ep.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-        ConfigureSocket(s);
+        Socket? s = null;
         NetworkStream? stream = null;
         try
         {
+            s = new Socket(ep.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+            ConfigureSocket(s);
             using (var t = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 t.CancelAfter(_opt.ConnectTimeoutMs);
@@ -686,7 +768,7 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
             // Connesso ma chiuso durante l'handshake (chiave diversa: l'altro chiude senza rispondere).
             var rejected = stream is not null && !ct.IsCancellationRequested && ex is not OperationCanceledException;
             if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false);
-            else s.Dispose();
+            else s?.Dispose();
             return (null, rejected);
         }
     }
@@ -1057,11 +1139,15 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
     private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e) =>
         Kick(e.IsAvailable ? "rete disponibile" : "rete non disponibile");
 
+    /// <summary>Indirizzi manuali a cui annunciarsi. Chiamato ogni 2 s: usa i nomi già tradotti, mai il DNS.</summary>
     private IEnumerable<IPEndPoint> ManualDiscoveryTargets()
     {
-        if (_opt.DiscoveryPort <= 0) yield break;
-        foreach (var a in _opt.ManualAddresses)
-            if (TryParseEndpoint(a, 0, out var ep)) yield return new IPEndPoint(ep.Address, _opt.DiscoveryPort);
+        if (_opt.DiscoveryPort <= 0) return [];
+        lock (_gate)
+            return _slots.Where(s => s.Key.StartsWith(ManualKey, StringComparison.Ordinal))
+                .SelectMany(s => s.Value.Endpoints())
+                .Select(ep => new IPEndPoint(ep.Address, _opt.DiscoveryPort))
+                .ToList();
     }
 
     // ───────────────────────────── utilità ─────────────────────────────
@@ -1101,33 +1187,44 @@ public sealed class NetworkNode : IPeerNetwork, IAsyncDisposable
                 s?.Dispose();
                 Log.Warn($"IPv6 non disponibile ({ex.SocketErrorCode}): ascolto solo su IPv4");
             }
+            catch { s?.Dispose(); throw; } // porta occupata
         }
         var v4 = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        v4.Bind(new IPEndPoint(IPAddress.Any, port));
+        try { v4.Bind(new IPEndPoint(IPAddress.Any, port)); }
+        catch { v4.Dispose(); throw; }
         return v4;
     }
 
     private static IPAddress Normalize(IPAddress a) => a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a;
 
-    public static bool TryParseEndpoint(string text, int defaultPort, out IPEndPoint ep)
+    /// <summary>Indirizzo IP (eventualmente con porta), senza DNS.</summary>
+    private static bool TryParseLiteral(string text, int defaultPort, out IPEndPoint ep)
     {
         ep = null!;
-        if (string.IsNullOrWhiteSpace(text)) return false;
-        text = text.Trim();
-        if (IPEndPoint.TryParse(text, out var parsed))
-        {
-            ep = new IPEndPoint(Normalize(parsed.Address), parsed.Port == 0 ? defaultPort : parsed.Port);
-            return ep.Port != 0;
-        }
-        // nome host (eventualmente con porta)
-        var host = text;
-        var port = defaultPort;
-        var colon = text.LastIndexOf(':');
-        if (colon > 0 && int.TryParse(text[(colon + 1)..], out var p)) { host = text[..colon]; port = p; }
+        if (string.IsNullOrWhiteSpace(text) || !IPEndPoint.TryParse(text.Trim(), out var parsed)) return false;
+        ep = new IPEndPoint(Normalize(parsed.Address), parsed.Port == 0 ? defaultPort : parsed.Port);
+        return ep.Port != 0;
+    }
+
+    /// <summary>Nome host, eventualmente con porta.</summary>
+    private static bool TrySplitHost(string text, int defaultPort, out string host, out int port)
+    {
+        host = text?.Trim() ?? "";
+        port = defaultPort;
+        var colon = host.LastIndexOf(':');
+        if (colon > 0 && int.TryParse(host[(colon + 1)..], out var p)) { port = p; host = host[..colon]; }
+        return host.Length > 0 && port is > 0 and <= 65535;
+    }
+
+    /// <summary>Indirizzo IP o nome host. Con un nome aspetta il DNS: solo per le richieste dell'utente, mai nei cicli di rete.</summary>
+    public static bool TryParseEndpoint(string text, int defaultPort, out IPEndPoint ep)
+    {
+        if (TryParseLiteral(text, defaultPort, out ep)) return true;
+        if (!TrySplitHost(text, defaultPort, out var host, out var port)) return false;
         try
         {
             var addr = Dns.GetHostAddresses(host).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
-            if (addr is null || port == 0) return false;
+            if (addr is null) return false;
             ep = new IPEndPoint(addr, port);
             return true;
         }

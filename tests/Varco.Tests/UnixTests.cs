@@ -135,8 +135,8 @@ public class UnixTests
         using var standby = new MonitorStandby(() => [monitor], desktop, () => true, () => true, () => false, marker);
 
         standby.OnModeChanged(Varco.Core.Input.InputMode.Controlling, Guid.NewGuid());
-        await Until(() => monitor.Power == 4, 9000);
-        Assert.True(File.Exists(marker));
+        // Il segnaposto si scrive subito dopo aver spento i monitor: si aspettano tutti e due.
+        await Until(() => monitor.Power == 4 && File.Exists(marker), 9000);
 
         standby.OnModeChanged(Varco.Core.Input.InputMode.Local, null);
         await Until(() => monitor.Power == 1 && !File.Exists(marker), 9000);

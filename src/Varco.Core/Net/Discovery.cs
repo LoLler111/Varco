@@ -45,6 +45,11 @@ public sealed class Discovery : IDisposable
     private volatile bool _sweepSoon = true;
     private readonly Dictionary<IPAddress, long> _lastReply = new();
     private string? _lastNetLog;
+    // Elencare le interfacce a ogni beacon (ogni 2 s, per sempre) è lavoro sprecato: cambiano di rado, e un cambio di
+    // rete passa da Announce, che le fa rileggere subito.
+    private const int NetsMaxAgeMs = 30_000;
+    private List<LocalNet> _nets = [];
+    private long _netsAt = long.MinValue / 2;
 
     /// <summary>(id, nome, endpoint TCP del peer) — solo PC dello stesso gruppo (beacon firmato).</summary>
     public event Action<Guid, string, IPEndPoint>? PeerSeen;
@@ -61,8 +66,12 @@ public sealed class Discovery : IDisposable
         _port = port;
         _extraTargets = extraTargets;
         _udp = new UdpClient(AddressFamily.InterNetwork) { EnableBroadcast = true };
-        _udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-        _udp.Client.Bind(new IPEndPoint(IPAddress.Any, port));
+        try
+        {
+            _udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            _udp.Client.Bind(new IPEndPoint(IPAddress.Any, port));
+        }
+        catch { _udp.Dispose(); throw; }
         try
         {
             // Evita che un ICMP "port unreachable" faccia fallire le Receive successive (SIO_UDP_CONNRESET).
@@ -81,6 +90,7 @@ public sealed class Discovery : IDisposable
     /// <summary>Invia subito un beacon (es. dopo un cambio di rete o il risveglio).</summary>
     public void Announce()
     {
+        Volatile.Write(ref _netsAt, long.MinValue / 2); // le reti possono essere appena cambiate
         _sweepSoon = true;
         try { if (_sendNow.CurrentCount == 0) _sendNow.Release(); } catch (SemaphoreFullException) { }
     }
@@ -89,9 +99,14 @@ public sealed class Discovery : IDisposable
     {
         while (!_cts.IsCancellationRequested)
         {
-            var nets = LocalNetworks();
-            LogNetworks(nets);
-            SendBeacons(BroadcastTargets(nets).Concat(_extraTargets()));
+            var nets = _nets;
+            try
+            {
+                nets = CurrentNetworks();
+                LogNetworks(nets);
+                SendBeacons(BroadcastTargets(nets).Concat(_extraTargets()));
+            }
+            catch (Exception ex) { Log.Error("Annuncio in rete", ex); } // il prossimo giro riprova
 
             // Scansione unicast: subito all'avvio e dopo un cambio di rete (al massimo ogni 10 s), poi a intervalli regolari.
             var now = Environment.TickCount64;
@@ -135,6 +150,16 @@ public sealed class Discovery : IDisposable
             }
         }
         if (sent > 0) Log.Debug($"Scansione unicast: {sent} indirizzi");
+    }
+
+    /// <summary>Le reti di questo PC, rilette al massimo ogni <see cref="NetsMaxAgeMs"/> o dopo <see cref="Announce"/>.</summary>
+    private List<LocalNet> CurrentNetworks()
+    {
+        var now = Environment.TickCount64;
+        // Senza reti (avvio, Wi-Fi che si sta collegando) si rilegge sempre.
+        if (_nets.Count > 0 && now - Volatile.Read(ref _netsAt) < NetsMaxAgeMs) return _nets;
+        Volatile.Write(ref _netsAt, now); // prima di leggere: un Announce arrivato intanto fa rileggere ancora
+        return _nets = LocalNetworks();
     }
 
     private void LogNetworks(List<LocalNet> nets)
@@ -196,15 +221,26 @@ public sealed class Discovery : IDisposable
 
     private async Task ReceiveLoop()
     {
+        var failures = 0;
         while (!_cts.IsCancellationRequested)
         {
             UdpReceiveResult res;
-            try { res = await _udp.ReceiveAsync(_cts.Token).ConfigureAwait(false); }
+            try
+            {
+                res = await _udp.ReceiveAsync(_cts.Token).ConfigureAwait(false);
+                failures = 0;
+            }
             catch (OperationCanceledException) { return; }
             catch (ObjectDisposedException) { return; }
             catch (SocketException ex)
             {
                 Log.Debug($"Discovery receive: {ex.SocketErrorCode}");
+                // Un errore isolato è normale (es. ICMP); se si ripete (scheda di rete tolta) non deve occupare una CPU intera.
+                if (++failures > 5)
+                {
+                    try { await Task.Delay(500, _cts.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return; }
+                }
                 continue;
             }
 

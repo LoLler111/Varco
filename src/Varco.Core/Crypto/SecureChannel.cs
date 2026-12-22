@@ -18,13 +18,20 @@ internal static class Framing
         await s.WriteAsync(buf, ct).ConfigureAwait(false);
     }
 
-    /// <summary>Accoda un frame (lunghezza + payload) in un buffer, per inviarne diversi con una sola scrittura.</summary>
-    public static void AppendFrame(System.Buffers.IBufferWriter<byte> w, ReadOnlySpan<byte> payload)
+    /// <summary>
+    /// Accoda un frame cifrato (lunghezza + <paramref name="head"/> e <paramref name="body"/> cifrati + tag), per inviarne
+    /// diversi con una sola scrittura. Si cifra direttamente nel buffer di invio: nessuna copia intermedia.
+    /// </summary>
+    public static void AppendSealed(System.Buffers.IBufferWriter<byte> w, FrameCipher cipher, ReadOnlySpan<byte> head, ReadOnlySpan<byte> body = default)
     {
-        var span = w.GetSpan(4 + payload.Length);
-        BinaryPrimitives.WriteUInt32LittleEndian(span, (uint)payload.Length);
-        payload.CopyTo(span[4..]);
-        w.Advance(4 + payload.Length);
+        var plain = head.Length + body.Length;
+        var total = 4 + plain + FrameCipher.TagSize;
+        var span = w.GetSpan(total)[..total];
+        BinaryPrimitives.WriteUInt32LittleEndian(span, (uint)(plain + FrameCipher.TagSize));
+        head.CopyTo(span[4..]);
+        body.CopyTo(span[(4 + head.Length)..]);
+        cipher.SealInPlace(span.Slice(4, plain), span[(4 + plain)..]);
+        w.Advance(total);
     }
 
     public static async Task<byte[]> ReadFrameAsync(Stream s, CancellationToken ct)
@@ -39,10 +46,51 @@ internal static class Framing
     }
 }
 
+/// <summary>
+/// Legge i frame da uno stream con un solo buffer riusato: niente array nuovi per ogni movimento del mouse, e intestazione,
+/// contenuto e frame arrivati insieme (tipico del Wi-Fi) escono con una sola lettura dal socket.
+/// Legge in anticipo: dopo averlo creato nessun altro deve leggere dallo stesso stream.
+/// </summary>
+internal sealed class FrameReader(Stream stream, int bufferSize)
+{
+    private byte[] _buf = new byte[bufferSize];
+    private int _start, _end;
+
+    /// <summary>Il prossimo frame. Vale solo fino alla chiamata successiva (il buffer viene riusato).</summary>
+    public async ValueTask<Memory<byte>> ReadAsync(CancellationToken ct)
+    {
+        while (_end - _start < 4) await FillAsync(4, ct).ConfigureAwait(false);
+        var len = BinaryPrimitives.ReadUInt32LittleEndian(_buf.AsSpan(_start));
+        if (len > Framing.MaxFrame) throw new InvalidDataException($"Frame troppo grande ({len} byte)");
+        var total = 4 + (int)len;
+        while (_end - _start < total) await FillAsync(total, ct).ConfigureAwait(false);
+        var frame = _buf.AsMemory(_start + 4, (int)len);
+        _start += total;
+        return frame;
+    }
+
+    /// <summary>Una lettura dallo stream, dopo aver fatto posto per <paramref name="needed"/> byte a partire da quelli non ancora usati.</summary>
+    private async ValueTask FillAsync(int needed, CancellationToken ct)
+    {
+        if (_start == _end) _start = _end = 0;
+        if (_buf.Length - _start < needed)
+        {
+            var target = _buf.Length < needed ? new byte[needed] : _buf;
+            _buf.AsSpan(_start, _end - _start).CopyTo(target);
+            _end -= _start;
+            _start = 0;
+            _buf = target;
+        }
+        var n = await stream.ReadAsync(_buf.AsMemory(_end), ct).ConfigureAwait(false);
+        if (n == 0) throw new EndOfStreamException();
+        _end += n;
+    }
+}
+
 /// <summary>AES-256-GCM con chiavi separate per direzione e nonce = contatore (mai riusato).</summary>
 public sealed class FrameCipher : IDisposable
 {
-    private const int TagSize = 16;
+    internal const int TagSize = 16;
     private readonly AesGcm _send;
     private readonly AesGcm _recv;
     private ulong _sendCounter;
@@ -58,23 +106,35 @@ public sealed class FrameCipher : IDisposable
     public byte[] Seal(byte[] plain)
     {
         var output = new byte[plain.Length + TagSize];
-        Span<byte> nonce = stackalloc byte[12];
-        lock (_sendGate)
-        {
-            BinaryPrimitives.WriteUInt64LittleEndian(nonce[4..], _sendCounter++);
-            _send.Encrypt(nonce, plain, output.AsSpan(0, plain.Length), output.AsSpan(plain.Length));
-        }
+        plain.CopyTo(output, 0);
+        SealInPlace(output.AsSpan(0, plain.Length), output.AsSpan(plain.Length));
         return output;
     }
 
+    /// <summary>Cifra <paramref name="data"/> sul posto e scrive il tag (<see cref="TagSize"/> byte).</summary>
+    internal void SealInPlace(Span<byte> data, Span<byte> tag)
+    {
+        Span<byte> nonce = stackalloc byte[12];
+        nonce.Clear();
+        lock (_sendGate)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(nonce[4..], _sendCounter++);
+            _send.Encrypt(nonce, data, data, tag);
+        }
+    }
+
     /// <summary>Decifra; lancia <see cref="CryptographicException"/> se il frame è stato alterato o riordinato.</summary>
-    public byte[] Open(byte[] frame)
+    public byte[] Open(byte[] frame) => OpenInPlace(frame.ToArray()).ToArray();
+
+    /// <summary>Come <see cref="Open"/>, ma decifra dentro <paramref name="frame"/> e ne restituisce la parte in chiaro.</summary>
+    internal Memory<byte> OpenInPlace(Memory<byte> frame)
     {
         if (frame.Length < TagSize) throw new CryptographicException("Frame troppo corto");
-        var plain = new byte[frame.Length - TagSize];
+        var plain = frame[..^TagSize];
         Span<byte> nonce = stackalloc byte[12];
+        nonce.Clear();
         BinaryPrimitives.WriteUInt64LittleEndian(nonce[4..], _recvCounter++);
-        _recv.Decrypt(nonce, frame.AsSpan(0, plain.Length), frame.AsSpan(plain.Length), plain);
+        _recv.Decrypt(nonce, plain.Span, frame.Span[^TagSize..], plain.Span);
         return plain;
     }
 

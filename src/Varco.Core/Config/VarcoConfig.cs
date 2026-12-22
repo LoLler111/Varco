@@ -118,16 +118,25 @@ public sealed class ConfigStore
     };
 
     private readonly object _gate = new();
+    /// <summary>Un salvataggio alla volta, fuori da <see cref="_gate"/>: chi cambia un'opzione non aspetta il disco.</summary>
+    private readonly object _saveGate = new();
     private Timer? _debounce;
+    private volatile VarcoConfig _current = null!;
 
     public string Directory { get; }
     public string FilePath => Path.Combine(Directory, "config.json");
-    public VarcoConfig Current { get; private set; }
+    /// <summary>Copia identica scritta subito dopo ogni salvataggio: serve se <see cref="FilePath"/> è illeggibile.</summary>
+    internal string BackupPath => FilePath + ".bak";
+    /// <summary>
+    /// La configurazione attuale. Non va modificata: <see cref="Update"/> ne crea una nuova, quindi chi la sta leggendo
+    /// (o ne sta scorrendo le liste) da un altro thread vede sempre uno stato coerente.
+    /// </summary>
+    public VarcoConfig Current => _current;
 
     public ConfigStore(string directory)
     {
         Directory = directory;
-        Current = Load();
+        _current = Load();
     }
 
     /// <summary>
@@ -147,29 +156,68 @@ public sealed class ConfigStore
         }
     }
 
+    /// <summary>
+    /// La configurazione contiene l'identità di questo PC e la chiave di gruppo: perderla vuol dire riabbinare tutto.
+    /// Quindi prima di ripartire da zero si riprova (un antivirus o un backup possono tenere il file bloccato per un
+    /// attimo) e poi si usa la copia (dopo un'interruzione di corrente un file può restare vuoto).
+    /// </summary>
     private VarcoConfig Load()
     {
-        try
+        // File cancellato apposta o primo avvio: si parte da zero, senza ripescare la copia.
+        if (File.Exists(FilePath))
         {
-            if (File.Exists(FilePath))
+            if (TryRead(FilePath) is { } cfg) return cfg;
+            SetAside(FilePath);
+            if (TryRead(BackupPath) is { } saved)
             {
-                var cfg = JsonSerializer.Deserialize<VarcoConfig>(File.ReadAllText(FilePath), Json);
-                if (cfg is not null) return cfg;
+                Log.Warn("Config illeggibile: ripristinata dalla copia");
+                _current = saved;
+                SaveNow();
+                return saved;
             }
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Config illeggibile, ne creo una nuova", ex);
+            Log.Error("Config illeggibile e nessuna copia valida, ne creo una nuova");
         }
         var fresh = new VarcoConfig();
-        Current = fresh;
+        _current = fresh;
         SaveNow();
         return fresh;
     }
 
+    private static VarcoConfig? TryRead(string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return File.Exists(path) ? JsonSerializer.Deserialize<VarcoConfig>(File.ReadAllText(path), Json) : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 10)
+            {
+                Thread.Sleep(100);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"Lettura di {Path.GetFileName(path)}", ex);
+                return null;
+            }
+        }
+    }
+
+    /// <summary>Il file illeggibile non si butta: si può ancora recuperare qualcosa a mano. I permessi restano i suoi.</summary>
+    private static void SetAside(string path)
+    {
+        try { File.Move(path, path + ".guasto", overwrite: true); }
+        catch (Exception ex) { Log.Warn($"Config illeggibile non messa da parte: {ex.Message}"); }
+    }
+
     public void Update(Action<VarcoConfig> change, bool immediate = false)
     {
-        lock (_gate) change(Current);
+        lock (_gate)
+        {
+            var next = JsonSerializer.Deserialize<VarcoConfig>(JsonSerializer.SerializeToUtf8Bytes(_current, Json), Json)!;
+            change(next);
+            _current = next;
+        }
         if (immediate) SaveNow(); else SaveSoon();
     }
 
@@ -184,21 +232,36 @@ public sealed class ConfigStore
 
     public void SaveNow()
     {
-        lock (_gate)
+        lock (_saveGate)
         {
             try
             {
                 EnsureDirectory();
-                var tmp = FilePath + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(Current, Json));
-                Protect(tmp);
-                File.Move(tmp, FilePath, overwrite: true);
+                var json = JsonSerializer.SerializeToUtf8Bytes(_current, Json);
+                WriteDurably(FilePath, json);
+                WriteDurably(BackupPath, json);
             }
             catch (Exception ex)
             {
                 Log.Error("Salvataggio config fallito", ex);
             }
         }
+    }
+
+    /// <summary>
+    /// Scrive in un file temporaneo, aspetta che sia davvero sul disco e poi lo mette al posto del vecchio. Senza l'attesa,
+    /// se va via la corrente può restare il nome nuovo con dentro solo zeri.
+    /// </summary>
+    private static void WriteDurably(string path, byte[] content)
+    {
+        var tmp = path + ".tmp";
+        using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            f.Write(content);
+            f.Flush(flushToDisk: true);
+        }
+        Protect(tmp);
+        File.Move(tmp, path, overwrite: true);
     }
 
     private void EnsureDirectory()
