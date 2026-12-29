@@ -890,6 +890,55 @@ public partial class CoordinatorTests
         Assert.Contains(net.Sent, s => s.To == other && s.Msg is TakeOver);
     }
 
+    [Theory]
+    [InlineData(0xA2, 0x1D)] // Ctrl sinistro
+    [InlineData(0xA3, 0x1D)] // Ctrl destro
+    [InlineData(0xA0, 0x2A)] // Maiusc
+    [InlineData(0xA4, 0x38)] // Alt
+    [InlineData(0xAF, 0x30)] // volume su
+    [InlineData(0xAE, 0x2E)] // volume giù
+    [InlineData(0xB3, 0x22)] // play/pausa
+    public void Modifiers_and_media_keys_on_the_controlled_pc_do_not_take_over(int vk, int scan)
+    {
+        var (c, net, p, other) = Setup(otherOnRight: false);
+        c.OnMessage(other, new Enter(Edge.Left, 0.5f), () => []);
+        Assert.False(c.OnLocalKey((ushort)vk, (ushort)scan, KeyFlags.None)); // il tasto fa il suo lavoro qui
+        Assert.False(c.OnLocalKey((ushort)vk, (ushort)scan, KeyFlags.None)); // ripetizione
+        c.OnMessage(other, new MouseWheel(120, false), () => []); // la rotella dell'altro PC arriva con il tasto giù
+        Assert.False(c.OnLocalKey((ushort)vk, (ushort)scan, KeyFlags.Up));
+        Assert.Equal(InputMode.Controlled, c.Mode);
+        Assert.Equal(other, c.ActivePeer);
+        Assert.Contains(p.Log, l => l.StartsWith("wheel"));
+        Assert.DoesNotContain(net.Sent, s => s.Msg is TakeOver);
+    }
+
+    [Theory]
+    [InlineData(0x43, 0x2E)] // C, anche dopo Ctrl
+    [InlineData(0x5B, 0x5B)] // Win
+    public void Other_keys_on_the_controlled_pc_still_take_over(int vk, int scan)
+    {
+        var (c, net, _, other) = Setup(otherOnRight: false);
+        c.OnMessage(other, new Enter(Edge.Left, 0.5f), () => []);
+        c.OnLocalKey(0xA2, 0x1D, KeyFlags.None);
+        Assert.Equal(InputMode.Controlled, c.Mode);
+        Assert.False(c.OnLocalKey((ushort)vk, (ushort)scan, KeyFlags.None));
+        Assert.Equal(InputMode.Local, c.Mode);
+        Assert.Single(net.Sent, s => s.To == other && s.Msg is TakeOver);
+    }
+
+    [Fact]
+    public void Modifier_pressed_while_controlled_is_released_locally_even_after_crossing()
+    {
+        var (c, net, _, other) = Setup();
+        c.OnMessage(other, new Enter(Edge.Right, 0.5f), () => []);
+        Assert.False(c.OnLocalKey(0xA2, 0x1D, KeyFlags.None)); // Ctrl giù mentre l'altro PC ci comanda
+        c.OnMessage(other, new Leave(), () => []);
+        c.OnLocalMouseMove(1919, 540); // ora è questo PC a comandare
+        Assert.Equal(InputMode.Controlling, c.Mode);
+        Assert.False(c.OnLocalKey(0xA2, 0x1D, KeyFlags.Up)); // chi l'ha visto premere deve vederlo rilasciare
+        Assert.DoesNotContain(net.Sent, s => s.Msg is KeyMsg { Vk: 0xA2 });
+    }
+
     [Fact]
     public void Key_held_before_crossing_is_released_locally()
     {
