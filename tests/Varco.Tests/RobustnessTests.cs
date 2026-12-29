@@ -369,15 +369,18 @@ public class ConfigStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task File_locked_for_a_moment_is_not_replaced()
+    public void File_locked_for_a_moment_is_not_replaced()
     {
         var store = new ConfigStore(_dir);
         var id = store.Current.MachineId;
         File.Delete(store.BackupPath);
         var locked = new FileStream(store.FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        var release = Task.Run(async () => { await Task.Delay(250); locked.Dispose(); });
+        // Un thread suo, non un Task: con i test in parallelo il pool può essere occupato e il file restava bloccato oltre
+        // il secondo in cui ConfigStore riprova (visto su GitHub).
+        var release = new Thread(() => { Thread.Sleep(250); locked.Dispose(); }) { IsBackground = true };
+        release.Start();
         Assert.Equal(id, new ConfigStore(_dir).Current.MachineId);
-        await release;
+        release.Join();
     }
 
     [Fact]
