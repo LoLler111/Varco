@@ -395,6 +395,20 @@ public partial class CoordinatorTests
     }
 
     [Fact]
+    public void Volume_keys_of_a_controlled_pc_that_sends_its_audio_go_to_the_hub_without_taking_over()
+    {
+        var (c, net, _, hub) = Setup();
+        c.MediaRouter = new MediaKeyRouter(net.SelfId);
+        c.VolumeKeysTarget = pc => pc == net.SelfId ? hub : null; // questo PC manda il suo audio all'altro
+        c.OnMessage(hub, new Enter(Edge.Right, 0.5f), () => []);
+        Assert.True(c.OnLocalKey(0xAF, 0x30, KeyFlags.Extended)); // già dalla prima pressione
+        Assert.True(c.OnLocalKey(0xAF, 0x30, KeyFlags.Extended | KeyFlags.Up));
+        Assert.Equal(InputMode.Controlled, c.Mode);
+        Assert.Equal(2, net.Sent.Count(s => s.To == hub && s.Msg is MediaKeyMsg { Vk: 0xAF }));
+        Assert.DoesNotContain(net.Sent, s => s.Msg is TakeOver);
+    }
+
+    [Fact]
     public void While_controlling_a_pc_that_sends_its_audio_the_volume_keys_stay_on_the_hub()
     {
         var (c, net, _, other) = Setup();

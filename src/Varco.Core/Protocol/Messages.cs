@@ -90,6 +90,9 @@ public static class KeyCodes
     /// <summary>Tasti multimediali: muto, volume giù/su, brano successivo/precedente, stop, play/pausa.</summary>
     public static bool IsMediaKey(ushort vk) => vk is >= 0xAD and <= 0xB3;
 
+    /// <summary>Ctrl, Maiusc e Alt (sinistri, destri o generici). Win no: premuto da solo apre Start.</summary>
+    public static bool IsCtrlShiftAlt(ushort vk) => vk is (>= 0x10 and <= 0x12) or (>= 0xA0 and <= 0xA5);
+
     /// <summary>
     /// Il Ctrl sinistro "finto" che Windows aggiunge da sé attorno ad AltGr con i layout che lo hanno (italiano compreso):
     /// l'hook lo vede con VK_LCONTROL e scancode 0x21D. Se AltGr è stato iniettato da Varco, quel Ctrl arriva senza il

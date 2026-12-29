@@ -86,7 +86,8 @@ public interface IFileDrag
 /// Macchina a stati dell'input:
 ///  • Local: mouse e tastiera lavorano qui; se il cursore tocca un bordo con un PC vicino connesso → Controlling.
 ///  • Controlling: l'input fisico di questo PC viene bloccato e inviato al target.
-///  • Controlled: un altro PC ci comanda; iniettiamo il suo input. Se qualcuno tocca il nostro mouse/tastiera → Local.
+///  • Controlled: un altro PC ci comanda; iniettiamo il suo input. Se qualcuno tocca il nostro mouse/tastiera → Local
+///    (tranne Ctrl, Maiusc, Alt e i tasti multimediali: vedi <see cref="KeepsController"/>).
 /// Su ogni disconnessione si torna a Local e si rilasciano tutti i tasti premuti (niente tasti "incastrati").
 /// </summary>
 public sealed class InputCoordinator
@@ -342,7 +343,7 @@ public sealed class InputCoordinator
                     return true;
 
                 default:
-                    TakeOverLocally();
+                    TakeOverLocally("movimento del mouse");
                     return false;
             }
         }
@@ -363,7 +364,7 @@ public sealed class InputCoordinator
                     _net.Send(_peer, new MouseButtonMsg(button, down));
                     return true;
                 default:
-                    TakeOverLocally();
+                    TakeOverLocally("pulsante del mouse");
                     return false;
             }
         }
@@ -383,7 +384,7 @@ public sealed class InputCoordinator
                     else ScheduleFlush(WheelIntervalMs - waited);
                     return true;
                 default:
-                    TakeOverLocally();
+                    TakeOverLocally("rotella");
                     return false;
             }
         }
@@ -397,6 +398,7 @@ public sealed class InputCoordinator
             switch (_mode)
             {
                 case InputMode.Local:
+                case InputMode.Controlled when KeepsController(vk):
                     if (RouteMediaKey(vk, scan, flags, _net.SelfId) is bool routed) return routed;
                     if (!up) { _localDownKeys.Add(vk); return false; }
                     if (_remoteDownKeys.Remove(vk)) return true; // premuto sul remoto: il PC locale non l'ha mai visto giù
@@ -444,11 +446,20 @@ public sealed class InputCoordinator
                     return true;
 
                 default:
-                    TakeOverLocally();
+                    TakeOverLocally("tastiera");
                     return false;
             }
         }
     }
+
+    /// <summary>
+    /// Tasti che, premuti sulla tastiera del PC comandato, restano a lui senza togliere il controllo a chi lo comanda:
+    /// • Ctrl, Maiusc e Alt: si tengono premuti lì mentre si usa la rotella o il clic del mouse dell'altro PC. Prima il
+    ///   mouse tornava sull'altro PC, e la ripetizione del tasto lo rimandava indietro a ogni nuovo passaggio del bordo;
+    /// • i tasti multimediali: alzare il volume non vuol dire voler usare il mouse di quel PC.
+    /// Il tasto premuto insieme a Ctrl (es. la C di Ctrl+C) invece riprende il controllo come sempre.
+    /// </summary>
+    private static bool KeepsController(ushort vk) => KeyCodes.IsCtrlShiftAlt(vk) || KeyCodes.IsMediaKey(vk);
 
     /// <summary>
     /// Tasto multimediale da mandare a un PC diverso da quello dove va la tastiera (<paramref name="current"/>), perché
@@ -1029,10 +1040,11 @@ public sealed class InputCoordinator
         return true;
     }
 
-    private void TakeOverLocally()
+    /// <param name="what">Che cosa è stato toccato, per il log. Mai quale tasto: potrebbe essere una lettera di una password.</param>
+    private void TakeOverLocally(string what)
     {
         var controller = _peer;
-        Log.Info("Input fisico sul PC controllato: riprendo il controllo locale");
+        Log.Info($"Input fisico sul PC controllato ({what}): riprendo il controllo locale");
         SetMode(InputMode.Local, Guid.Empty);
         _net.Send(controller, new TakeOver());
         ReleaseInjected();
