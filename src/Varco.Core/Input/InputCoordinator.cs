@@ -198,7 +198,7 @@ public sealed class InputCoordinator
     private int _scaleFromDpi;
     private double _fracX, _fracY; // solo sul thread di input
 
-    /// <summary>Tasti multimediali al PC che suona (null = sempre dove va la tastiera).</summary>
+    /// <summary>Play/pausa, stop e cambio brano al PC che suona; volume e muto mai (null = sempre dove va la tastiera).</summary>
     public MediaKeyRouter? MediaRouter { get; set; }
     /// <summary>Impostazione "tasti multimediali al PC che suona" di questo PC (letta a ogni tasto).</summary>
     public Func<bool> MediaKeysFollowAudio { get; set; } = () => true;
@@ -479,8 +479,10 @@ public sealed class InputCoordinator
         else
         {
             if (up) return null;
+            // Il volume no: chi lo preme si aspetta di regolare il PC che sta usando. Seguendo la musica, con quel PC in
+            // silenzio cambiava sempre il volume dell'altro (bastava una notifica suonata lì negli ultimi 10 minuti).
             bool follow;
-            try { follow = MediaKeysFollowAudio(); }
+            try { follow = !KeyCodes.IsVolumeKey(vk) && MediaKeysFollowAudio(); }
             catch (Exception ex) { Log.Error("Impostazione dei tasti multimediali", ex); follow = false; }
             dest = follow ? router.Route(current, Environment.TickCount64, _net.IsConnected) : current;
             var why = "al PC che suona";
