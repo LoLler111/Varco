@@ -128,8 +128,8 @@ internal sealed class AdvancedForm : Form
         InputToggle("Bloccando questo PC blocca anche gli altri", "groupLock", status?.GroupLock ?? true, s => s.GroupLock,
             "Con Win+L o Start › Blocca si bloccano tutti i PC collegati; lo sblocco resta separato. " +
             "Il blocco automatico per inattività non blocca gli altri PC.", first: true);
-        InputToggle("Tasti multimediali al PC che suona", "mediaKeys", status?.MediaKeysFollowAudio ?? true, s => s.MediaKeysFollowAudio,
-            "Play/pausa e cambio brano vanno al PC da cui esce la musica, anche se in quel momento usi un altro PC. " +
+        InputToggle("Play/pausa e cambio brano al PC che suona", "mediaKeys", status?.MediaKeysFollowAudio ?? true, s => s.MediaKeysFollowAudio,
+            "Questi tasti vanno al PC da cui esce la musica, anche se in quel momento usi un altro PC. " +
             "Volume e muto restano al PC che stai usando.");
         InputToggle("Compensa la scala dello schermo", "pointerScale", status?.PointerScaleCompensation ?? false, s => s.PointerScaleCompensation,
             "Quando comandi un altro PC il cursore segue la scala dei monitor (100%, 150%…) invece dei pixel: " +

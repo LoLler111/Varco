@@ -47,7 +47,7 @@ public sealed class GroupSettings
         new(5, "bordo fermo a schermo intero", c => c.EdgeBlockFullscreen, (c, v) => c.EdgeBlockFullscreen = v),
         new(6, "Bloc Scorr ferma il cursore", c => c.EdgeScrollLock, (c, v) => c.EdgeScrollLock = v),
         new(7, "blocco di gruppo", c => c.GroupLock, (c, v) => c.GroupLock = v),
-        new(8, "tasti multimediali al PC che suona", c => c.MediaKeysFollowAudio, (c, v) => c.MediaKeysFollowAudio = v),
+        new(8, "play/pausa e cambio brano al PC che suona", c => c.MediaKeysFollowAudio, (c, v) => c.MediaKeysFollowAudio = v),
         new(9, "scala dello schermo", c => c.PointerScaleCompensation, (c, v) => c.PointerScaleCompensation = v),
         new(AutoUpdateBit, "aggiornamenti automatici", c => c.AutoUpdate, (c, v) => c.AutoUpdate = v),
     ];

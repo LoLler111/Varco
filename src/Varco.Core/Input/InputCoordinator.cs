@@ -200,7 +200,7 @@ public sealed class InputCoordinator
 
     /// <summary>Play/pausa, stop e cambio brano al PC che suona; volume e muto mai (null = sempre dove va la tastiera).</summary>
     public MediaKeyRouter? MediaRouter { get; set; }
-    /// <summary>Impostazione "tasti multimediali al PC che suona" di questo PC (letta a ogni tasto).</summary>
+    /// <summary>Impostazione "play/pausa e cambio brano al PC che suona" di questo PC (letta a ogni tasto).</summary>
     public Func<bool> MediaKeysFollowAudio { get; set; } = () => true;
     /// <summary>
     /// Dove vanno i tasti del volume diretti al PC indicato, se non a lui: un PC che manda il suo audio al PC centrale si
