@@ -79,7 +79,7 @@ public sealed class VarcoConfig
     /// lo chiede un altro. Vedi <see cref="Input.GroupLockPolicy"/>.
     /// </summary>
     public bool GroupLock { get; set; } = true;
-    /// <summary>Tasti multimediali premuti su questo PC al PC dove suona la musica. Vedi <see cref="Input.MediaKeyRouter"/>.</summary>
+    /// <summary>Play/pausa e cambio brano premuti su questo PC al PC dove suona la musica (volume e muto no). Vedi <see cref="Input.MediaKeyRouter"/>.</summary>
     public bool MediaKeysFollowAudio { get; set; } = true;
     /// <summary>
     /// Quando questo PC comanda gli altri, gli spostamenti del cursore seguono la scala dei monitor (100%, 150%...)

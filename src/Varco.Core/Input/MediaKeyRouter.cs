@@ -1,9 +1,10 @@
 namespace Varco.Core.Input;
 
 /// <summary>
-/// A quale PC vanno i tasti multimediali (volume, muto, play/pausa, brano precedente e successivo, stop).
+/// A quale PC vanno play/pausa, stop, brano precedente e successivo. Volume e muto non passano da qui: vanno sempre dove
+/// va la tastiera, o al PC centrale dell'audio fra i PC (vedi <see cref="InputCoordinator.VolumeKeysTarget"/>).
 /// Di solito vanno dove va la tastiera (questo PC, o quello che si sta comandando). Ma se la musica suona su un altro
-/// PC del gruppo, volume e play/pausa servono lì:
+/// PC del gruppo, play/pausa serve lì:
 ///  1. se suona il PC dove va la tastiera, restano lì;
 ///  2. altrimenti vanno al PC che suona (se ne suona più d'uno, a quello che ha cominciato per ultimo);
 ///  3. se non suona nessuno, vanno al PC che ha smesso per ultimo, se è successo da poco: così il secondo play/pausa

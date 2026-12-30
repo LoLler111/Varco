@@ -97,7 +97,7 @@ public class NewMessageCodecTests
 
 public partial class CoordinatorTests
 {
-    private const ushort VolumeUp = 0xAF, PlayPause = 0xB3;
+    private const ushort PlayPause = 0xB3;
 
     [Fact]
     public void Media_key_goes_to_the_pc_that_plays()
@@ -107,13 +107,40 @@ public partial class CoordinatorTests
         c.MediaRouter = router;
         router.SetPlaying(other, true, Environment.TickCount64);
 
-        Assert.True(c.OnLocalKey(VolumeUp, 0x30, KeyFlags.Extended)); // non arriva al PC locale
+        Assert.True(c.OnLocalKey(PlayPause, 0x22, KeyFlags.Extended)); // non arriva al PC locale
         router.SetPlaying(other, false, Environment.TickCount64); // anche se la musica si ferma, il rilascio segue la pressione
-        Assert.True(c.OnLocalKey(VolumeUp, 0x30, KeyFlags.Extended | KeyFlags.Up));
+        Assert.True(c.OnLocalKey(PlayPause, 0x22, KeyFlags.Extended | KeyFlags.Up));
         Assert.Equal(
-            [new MediaKeyMsg(VolumeUp, 0x30, KeyFlags.Extended), new MediaKeyMsg(VolumeUp, 0x30, KeyFlags.Extended | KeyFlags.Up)],
+            [new MediaKeyMsg(PlayPause, 0x22, KeyFlags.Extended), new MediaKeyMsg(PlayPause, 0x22, KeyFlags.Extended | KeyFlags.Up)],
             net.Sent.Where(s => s.To == other).Select(s => s.Msg).OfType<MediaKeyMsg>().ToList());
         Assert.Equal(InputMode.Local, c.Mode);
+    }
+
+    /// <summary>Volume e muto regolano il PC che si sta usando, da qualunque tastiera, anche se è l'altro a suonare.</summary>
+    [Theory]
+    [InlineData(0xAD, 0x20)] // muto
+    [InlineData(0xAE, 0x2E)] // volume giù
+    [InlineData(0xAF, 0x30)] // volume su
+    public void Volume_keys_go_to_the_pc_in_use_not_to_the_one_that_plays(int vk, int scan)
+    {
+        // Tastiera del PC che comanda, la musica suona qui: il volume va al PC comandato, che è in silenzio.
+        var (c, net, _, other) = Setup();
+        c.MediaRouter = new MediaKeyRouter(net.SelfId);
+        c.MediaRouter.SetPlaying(net.SelfId, true, Environment.TickCount64);
+        c.OnLocalMouseMove(1919, 540);
+        Assert.True(c.OnLocalKey((ushort)vk, (ushort)scan, KeyFlags.Extended));
+        Assert.True(c.OnLocalKey((ushort)vk, (ushort)scan, KeyFlags.Extended | KeyFlags.Up));
+        Assert.Equal([other, other], net.Sent.Where(s => s.Msg is KeyMsg k && k.Vk == vk).Select(s => s.To));
+
+        // Tastiera del PC comandato, la musica suona sull'altro: il volume resta qui e il mouse non cambia PC.
+        var (t, net2, _, controller) = Setup();
+        t.MediaRouter = new MediaKeyRouter(net2.SelfId);
+        t.MediaRouter.SetPlaying(controller, true, Environment.TickCount64);
+        t.OnMessage(controller, new Enter(Edge.Right, 0.5f), () => []);
+        Assert.False(t.OnLocalKey((ushort)vk, (ushort)scan, KeyFlags.Extended));
+        Assert.False(t.OnLocalKey((ushort)vk, (ushort)scan, KeyFlags.Extended | KeyFlags.Up));
+        Assert.Equal(InputMode.Controlled, t.Mode);
+        Assert.DoesNotContain(net2.Sent, s => s.Msg is MediaKeyMsg or TakeOver);
     }
 
     [Fact]
@@ -141,8 +168,8 @@ public partial class CoordinatorTests
         router.SetPlaying(net.SelfId, true, Environment.TickCount64);
         c.OnLocalMouseMove(1919, 540);
         Assert.Equal(InputMode.Controlling, c.Mode);
-        Assert.False(c.OnLocalKey(VolumeUp, 0x30, KeyFlags.Extended)); // al PC locale, non al target
-        Assert.False(c.OnLocalKey(VolumeUp, 0x30, KeyFlags.Extended | KeyFlags.Up));
+        Assert.False(c.OnLocalKey(PlayPause, 0x22, KeyFlags.Extended)); // al PC locale, non al target
+        Assert.False(c.OnLocalKey(PlayPause, 0x22, KeyFlags.Extended | KeyFlags.Up));
         Assert.DoesNotContain(net.Sent, s => s.To == other && s.Msg is KeyMsg or MediaKeyMsg);
 
         // Le altre lettere vanno al target come sempre.
